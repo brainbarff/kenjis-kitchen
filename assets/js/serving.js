@@ -212,7 +212,7 @@ function getDestination(
             main:
                 order.table_no
                     ? `TABLE ${order.table_no}`
-                    : 'TABLE NOT SET',
+                    : (order.customer_name === 'Walk-in Customer' ? '#' + order.queue_no : order.customer_name),
             sub:
                 'DINE-IN'
         };
@@ -654,6 +654,7 @@ function buildSlip(
 
             <hr>
 
+            ${order.cashier_name ? '<p>Cashier: ' + escapeHtml(order.cashier_name) + '</p>' : ''}
             <p class="slip-footer">
                 Please serve while hot. Thank you.
             </p>

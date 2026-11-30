@@ -129,6 +129,19 @@ function require_login()
 
                 $_SESSION['username'] = $liveUser['username'];
                 $_SESSION['role'] = $liveUser['role_name'];
+                $method = $_SERVER['REQUEST_METHOD'] ?? '';
+                $navigation = ($_SERVER['HTTP_SEC_FETCH_MODE'] ?? '') === 'navigate';
+                $writeRequest = in_array($method, ['POST','PUT','PATCH','DELETE'], true);
+                if ($writeRequest || ($method === 'GET' && $navigation)) {
+                    $file = basename($_SERVER['SCRIPT_FILENAME'] ?? '', '.php');
+                    $module = basename(dirname($_SERVER['SCRIPT_FILENAME'] ?? ''));
+                    $screen = $file === 'index' ? $module : $module . '/' . $file;
+                    $action = $_POST['action'] ?? $_GET['action'] ?? '';
+                    $operation = is_string($action) && preg_match('/^[a-z][a-z_ -]{0,45}$/iD', $action)
+                        ? ' - ' . str_replace('_', ' ', $action) : '';
+                    $event = ($writeRequest ? 'Submitted ' : 'Opened ') . $screen . $operation;
+                    log_audit($conn, substr($event, 0, 100), 'staff_request', null, $method . ' ' . $screen);
+                }
                 $_SESSION['force_password_change'] = !empty($liveUser['force_password_change']);
             } catch (Throwable $e) {
                 // Keep existing session check fallback if query fails unexpectedly

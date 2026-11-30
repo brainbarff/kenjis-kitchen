@@ -148,7 +148,10 @@ check((int)$bilaoStates['Spaghetti']['variants']['S']['id'] === 51 && (int)$bila
 check((int)$bilaoStates['Spaghetti']['variants']['M']['stock'] === 0 && $bilaoStates['Spaghetti']['variants']['M']['eligible'] === false, 'Zero-stock Spaghetti M does not borrow Small stock');
 check((float)$bilaoStates['Spaghetti']['variants']['S']['price'] === 525.0 && (float)$bilaoStates['Spaghetti']['variants']['L']['price'] === 1250.0, 'Bilao resolver preserves edited database prices');
 check((int)$bilaoStates['Carbonara']['variants']['L']['id'] === 78 && (int)$bilaoStates['Carbonara']['variants']['XL']['id'] === 79, 'Carbonara L and XL resolve to separate menu items');
-check((int)$bilaoStates['Carbonara']['variants']['L']['stock'] === 50 && (int)$bilaoStates['Carbonara']['variants']['XL']['stock'] === 5, 'Independent Bilao variants keep separate stock counts');
+$menuDb->exec("UPDATE menu_items SET stock=0 WHERE id=78");
+check(validate_bilao_variant_order($menuDb,78,'Carbonara','L')['ok'], 'An available Bilao can be reserved with zero daily portions');
+$menuDb->exec("UPDATE menu_items SET availability='Unavailable', stock=5 WHERE id=78");
+check(!validate_bilao_variant_order($menuDb,78,'Carbonara','L')['ok'], 'A paused Bilao cannot be reserved even with portions on file');
 
 $vSpagBad = validate_bilao_variant_order($menuDb, 51, 'Spaghetti', 'M');
 check($vSpagBad['ok'] === false, 'Spaghetti M rejects mismatched Small ID 51');

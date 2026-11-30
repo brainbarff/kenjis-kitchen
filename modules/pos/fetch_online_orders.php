@@ -28,6 +28,9 @@ try {
             o.created_at,
             p.payment_method,
             p.payment_reference,
+            (SELECT pp.id FROM payment_proofs pp WHERE pp.order_id = o.id
+             AND pp.payment_type = 'food' AND pp.method_code = 'GCASH'
+             ORDER BY pp.id DESC LIMIT 1) AS food_proof_id,
             (p.payment_proof_path IS NOT NULL AND p.payment_proof_path <> '') AS has_payment_proof,
             p.payment_status,
             r.receipt_no

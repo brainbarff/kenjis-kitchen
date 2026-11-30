@@ -1738,7 +1738,7 @@ include ROOT_PATH . '/includes/header.php';
                             </tr>
                         <?php else: ?>
                             <?php foreach ($salesRows as $row): ?>
-                                <tr>
+                                <tr data-transaction="<?= e($row['order_no']) ?>" tabindex="0" style="cursor:pointer">
                                     <td>
                                         <span class="order-code-badge"><?= htmlspecialchars($row['order_no']) ?></span>
                                     </td>
@@ -1834,7 +1834,7 @@ include ROOT_PATH . '/includes/header.php';
                             </tr>
                         <?php else: ?>
                             <?php foreach ($orderRows as $row): ?>
-                                <tr>
+                                <tr data-transaction="<?= e($row['order_no']) ?>" tabindex="0" style="cursor:pointer">
                                     <td>
                                         <span class="order-code-badge"><?= htmlspecialchars($row['order_no']) ?></span>
                                     </td>
@@ -2526,4 +2526,4 @@ document.addEventListener('DOMContentLoaded', function() {
 })();
 </script>
 
-<?php include ROOT_PATH . '/includes/footer.php'; ?>
+<?php $showTransactionDialog = true; include ROOT_PATH . '/includes/footer.php'; ?>

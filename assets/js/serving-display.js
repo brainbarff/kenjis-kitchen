@@ -54,7 +54,7 @@ function getDestination(
             ? `TABLE ${safeText(
                 order.table_no
             )}`
-            : 'TABLE NOT SET';
+            : safeText(order.customer_name === 'Walk-in Customer' ? '#' + order.queue_no : order.customer_name);
     }
 
     return 'TAKE-OUT';

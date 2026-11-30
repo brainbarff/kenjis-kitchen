@@ -11,7 +11,6 @@ const peso = new Intl.NumberFormat('en-PH', {
 });
 
 const cartItems = document.getElementById('cartItems');
-const discountInput = document.getElementById('discount');
 const cashInput = document.getElementById('cash');
 const gcashRefInput = document.getElementById('gcashRef');
 const clearCartBtn = document.getElementById('clearCartBtn');
@@ -597,7 +596,6 @@ function openKeypad(input) {
     setKeypadError('');
 
     const titles = {
-        table: 'Enter Table Number',
         cash: 'Enter Cash Amount',
         gcash: 'Enter GCash Reference'
     };
@@ -631,17 +629,6 @@ function closeKeypad(save = false) {
 function appendKeypadValue(key) {
     setKeypadError('');
 
-    if (keypadType === 'table') {
-        if (!/^\d$/.test(key) || keypadValue.length >= 2) return;
-        const next = keypadValue + key;
-        const numeric = Number(next);
-        if (numeric >= 1 && numeric <= 10) {
-            keypadValue = next;
-        }
-        renderKeypad();
-        return;
-    }
-
     if (keypadType === 'gcash') {
         if (!/^\d$/.test(key) || keypadValue.length >= 13) return;
         keypadValue += key;
@@ -662,14 +649,6 @@ function appendKeypadValue(key) {
 }
 
 function validateKeypadValue() {
-    if (keypadType === 'table') {
-        const value = Number(keypadValue);
-        if (!Number.isInteger(value) || value < 1 || value > 10) {
-            setKeypadError('Table number must be from 1 to 10.');
-            return false;
-        }
-    }
-
     if (keypadType === 'cash') {
         if (keypadValue === '' || Number.isNaN(Number(keypadValue)) || Number(keypadValue) < 0) {
             setKeypadError('Enter a valid cash amount.');
@@ -736,7 +715,6 @@ if (keypadOverlay) {
 }
 
 [
-    document.getElementById('tableNo'),
     document.getElementById('cash'),
     document.getElementById('gcashRef')
 ].filter(Boolean).forEach(input => {
@@ -795,15 +773,16 @@ window.clearAllOrder = async function(skipConfirm = false) {
     const orderType =
         document.getElementById('orderType');
 
-    const tableNo =
-        document.getElementById('tableNo');
+    const customerName =
+        document.getElementById('customerName');
 
     if (orderType) {
         orderType.value = '';
     }
 
-    if (tableNo) {
-        tableNo.value = '';
+    if (customerName) {
+        customerName.value = '';
+        syncCustomerNameField();
     }
 
     if (cashInput) {
@@ -814,9 +793,6 @@ window.clearAllOrder = async function(skipConfirm = false) {
         gcashRefInput.value = '';
     }
 
-    if (discountInput) {
-        discountInput.value = 0;
-    }
 
     currentDiscountType = null;
     currentDiscountIdNumber = '';
@@ -1342,18 +1318,6 @@ function totals() {
         discount = Math.round(
             (eligibleSubtotal * 0.20 + Number.EPSILON) * 100
         ) / 100;
-    } else {
-        discountPercent = Math.min(
-            Math.max(
-                Number(discountInput?.value || 0),
-                0
-            ),
-            100
-        );
-
-        discount = Math.round(
-            (subtotal * discountPercent / 100 + Number.EPSILON) * 100
-        ) / 100;
     }
 
     const tax = 0;
@@ -1812,24 +1776,6 @@ if (cartItems) {
     });
 }
 
-if (discountInput) {
-    discountInput.addEventListener(
-        'input',
-        () => {
-            // When cashier manually enters a custom discount, clear active Senior/PWD preset
-            if (currentDiscountType) {
-                currentDiscountType = null;
-                currentDiscountIdNumber = '';
-                currentDiscountCustomerName = '';
-            }
-            const value = Number(discountInput.value || 0);
-            if (value > 100) discountInput.value = '100';
-            if (value < 0) discountInput.value = '0';
-            renderCart();
-        }
-    );
-}
-
 // Senior Citizen and PWD Discount Helper Functions
 let pendingQuickDiscountType = null;
 
@@ -1855,9 +1801,29 @@ window.removeQuickDiscount = function() {
     currentDiscountType = null;
     currentDiscountIdNumber = '';
     currentDiscountCustomerName = '';
-    if (discountInput) discountInput.value = 0;
     renderCart();
 };
+
+const posNamePattern = /^(?=.{3,100}$)\p{L}[\p{L}\p{M} .-]*$/u;
+const discountIdRules = {
+    'Senior Citizen': {
+        pattern: /^(?=.{5,15}$)(?=.*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*$/,
+        hint: 'e.g. QC-2024-12345 or 6-digit OSCA No.'
+    },
+    PWD: {
+        pattern: /^(?:(?=.{8,18}$)[0-9]+(?:-[0-9]+)*|[0-9]{2}-[0-9]{4}-[0-9]{3}-[0-9]{7})$/,
+        hint: 'e.g. 13-7404-001-0000123 (DOH / PDAO Format)'
+    }
+};
+const posNameField = document.getElementById('customerName');
+const posTypeField = document.getElementById('orderType');
+function syncCustomerNameField() {
+    if (!posNameField) return;
+    posNameField.required = posTypeField?.value === 'DINE-IN';
+    posNameField.removeAttribute('aria-invalid');
+}
+posTypeField?.addEventListener('change', syncCustomerNameField);
+posNameField?.addEventListener('input', () => posNameField.removeAttribute('aria-invalid'));
 
 function openSeniorPwdModal(type) {
     const modal = document.getElementById('seniorPwdModalOverlay');
@@ -1877,7 +1843,6 @@ function openSeniorPwdModal(type) {
         if (title) title.textContent = 'Senior Citizen Verification';
         if (subtitle) subtitle.textContent = 'Verify the customer\'s ID under R.A. 9994 (20% Discount).';
         if (label) label.textContent = 'Senior Citizen ID / OSCA #';
-        if (idInp) idInp.placeholder = 'e.g. OSCA-2024-12345';
         if (iconWrap) {
             iconWrap.style.background = '#fff4c9';
             iconWrap.style.color = '#9a6b00';
@@ -1887,7 +1852,6 @@ function openSeniorPwdModal(type) {
         if (title) title.textContent = 'PWD Verification';
         if (subtitle) subtitle.textContent = 'Verify the customer\'s ID under R.A. 10754 (20% Discount).';
         if (label) label.textContent = 'PWD ID / Card #';
-        if (idInp) idInp.placeholder = 'e.g. PWD-QC-2024-001';
         if (iconWrap) {
             iconWrap.style.background = '#fff4c9';
             iconWrap.style.color = '#9a6b00';
@@ -1895,6 +1859,7 @@ function openSeniorPwdModal(type) {
         }
     }
 
+    document.getElementById('spIdHint').textContent = discountIdRules[type].hint;
     if (nameInp) nameInp.value = currentDiscountCustomerName || '';
     if (idInp) idInp.value = currentDiscountIdNumber || '';
 
@@ -1919,9 +1884,11 @@ window.confirmSeniorPwdDiscount = function() {
     const nameVal = (nameInp ? nameInp.value : '').trim();
     const idVal = (idInp ? idInp.value : '').trim();
 
-    if (!nameVal || !idVal) {
+    const validName = posNamePattern.test(nameVal);
+    const rule = discountIdRules[pendingQuickDiscountType];
+    if (!validName || !rule?.pattern.test(idVal)) {
         if (errBox) {
-            errBox.textContent = 'Please enter both the customer full name and ID card number.';
+            errBox.textContent = !validName ? 'Enter a name of at least 3 characters using letters, spaces, dots or hyphens.' : 'Enter a valid ID, ' + rule.hint;
             errBox.style.display = 'block';
         }
         return;
@@ -1931,9 +1898,6 @@ window.confirmSeniorPwdDiscount = function() {
     currentDiscountCustomerName = nameVal;
     currentDiscountIdNumber = idVal;
 
-    if (discountInput) {
-        discountInput.value = 20;
-    }
 
     window.closeSeniorPwdModal();
     renderCart();
@@ -1971,10 +1935,7 @@ function showCheckoutSuccessScreen(
     overlay.className =
         'pos-checkout-overlay';
 
-    const tableText =
-        orderData.tableNo
-            ? orderData.tableNo
-            : 'Take-Out';
+    const customerText = orderData.customerName || orderData.queueNo || 'Walk-in Customer';
 
     const paymentText =
         orderData.paymentMode ===
@@ -2039,12 +2000,12 @@ function showCheckoutSuccessScreen(
 
                     <div class="pos-checkout-detail-row">
                         <span class="pos-checkout-detail-label">
-                            Table
+                            Customer
                         </span>
 
                         <span class="pos-checkout-detail-value">
                             ${escapeHtml(
-                                tableText
+                                customerText
                             )}
                         </span>
                     </div>
@@ -2315,30 +2276,8 @@ function generatePrintReceiptHtml(
                     </span>
                 </div>
 
-                ${
-                    orderData.tableNo
-                        ? `
-                            <div style="
-                                text-align: left;
-                                font-size: 11px;
-                                margin-top: 2px;
-                            ">
-                                Table:
-                                ${escapeHtml(
-                                    orderData.tableNo
-                                )}
-                            </div>
-                        `
-                        : `
-                            <div style="
-                                text-align: left;
-                                font-size: 11px;
-                                margin-top: 2px;
-                            ">
-                                Take-Out
-                            </div>
-                        `
-                }
+                <div style="text-align:left">Cashier: ${escapeHtml(orderData.cashierName)}</div>
+                <div style="text-align:left">Customer: ${escapeHtml(orderData.customerName || orderData.queueNo || 'Walk-in Customer')}</div>
             </div>
 
             ${
@@ -2371,6 +2310,7 @@ function generatePrintReceiptHtml(
             ">
                 ${itemsHtml}
             </table>
+            ${orderData.discount > 0 && ['Senior Citizen', 'PWD'].includes(orderData.discountType) ? '<div style="break-inside:avoid;margin:3mm 0"><div style="padding-top:6mm;border-bottom:1px solid"></div><small>Customer signature</small><div style="padding-top:5mm;border-bottom:1px solid"></div><small>Senior Citizen / PWD ID No.</small></div>' : ''}
 
             <div style="
                 border-bottom: 1px dashed #000;
@@ -2733,7 +2673,7 @@ function updateMenuStockAfterCheckout(completedCart) {
                                     if (currentVariant.stock <= 5) {
                                         badge.classList.add('low-stock');
                                     }
-                                    badge.textContent = currentVariant.stock <= 5 ? `Only ${currentVariant.stock} left` : `${currentVariant.stock} pcs left`;
+                                    badge.textContent = 'Open for reservations';
                                 }
                             }
                         }
@@ -2820,7 +2760,7 @@ function syncPosStockUpdates(updates) {
                                 badge.textContent = 'Out of Stock';
                             } else {
                                 if (activeVar.stock <= 5) badge.classList.add('low-stock');
-                                badge.textContent = activeVar.stock <= 5 ? `Only ${activeVar.stock} left` : `${activeVar.stock} pcs left`;
+                                badge.textContent = 'Open for reservations';
                             }
                         }
                     }
@@ -2905,9 +2845,9 @@ if (checkoutBtn) {
                     'orderType'
                 )?.value || '';
 
-            const tableNo =
+            const customerName =
                 document.getElementById(
-                    'tableNo'
+                    'customerName'
                 )?.value.trim() || '';
 
             const gcashRef =
@@ -2923,6 +2863,13 @@ if (checkoutBtn) {
                 '';
 
             const data = totals();
+
+            if ((orderType === 'DINE-IN' && !customerName) || (customerName && !posNamePattern.test(customerName))) {
+                posNameField.setAttribute('aria-invalid', 'true');
+                posNameField.focus();
+                showPosAlert('Customer Name', customerName ? 'Use at least 3 characters with letters, spaces, dots or hyphens.' : 'Please enter Customer Name for dine-in callout.');
+                return;
+            }
 
             if (!cart.length) {
                 showPosAlert(
@@ -2940,33 +2887,10 @@ if (checkoutBtn) {
                 return;
             }
 
-            if (
-                orderType ===
-                    'DINE-IN' &&
-                !tableNo
-            ) {
-                showPosAlert(
-                    'Table Number Required',
-                    'Please enter the table number for this dine-in order.'
-                );
-                return;
-            }
-
             if (!currentPaymentMode) {
                 showPosAlert(
                     'Payment Method Required',
                     'Please select Cash or GCash before continuing.'
-                );
-                return;
-            }
-
-            if (
-                data.discountPercent < 0 ||
-                data.discountPercent > 100
-            ) {
-                showPosAlert(
-                    'Invalid Discount',
-                    'The discount must be between 0% and 100%.'
                 );
                 return;
             }
@@ -3015,7 +2939,7 @@ if (checkoutBtn) {
                 const confirmed = await window.kkConfirm({
                     title: 'Complete Order Checkout?',
                     details: [
-                        { label: 'Order Type', value: orderType + (tableNo ? ' · Table ' + tableNo : '') },
+                        { label: 'Order Type', value: orderType + (customerName ? ' - ' + customerName : '') },
                         { label: 'Payment Method', value: currentPaymentMode === 'gcash' ? 'GCash' : 'Cash' },
                         { label: 'Total Amount', value: peso.format(data.total) }
                     ],
@@ -3037,7 +2961,7 @@ if (checkoutBtn) {
             const payload = {
                 cart,
                 orderType,
-                tableNo,
+                customerName,
                 orderNote:
                     activeNote,
                 paymentMode:
@@ -3114,12 +3038,14 @@ if (checkoutBtn) {
                         json.order_no;
 
                     lastCompletedOrder = {
+                        cashierName: json.cashier_name || currentActiveCashier?.full_name || currentActiveCashier?.username,
+                        queueNo: json.queue_no,
                         receiptNo:
                             receiptNumber,
                         orderType:
                             orderType,
-                        tableNo:
-                            tableNo,
+                        customerName:
+                            customerName,
                         note:
                             activeNote,
                         items:
@@ -3209,9 +3135,9 @@ if (printBtn) {
                     )?.value ||
                     'DINE-IN';
 
-                const tableNo =
+                const customerName =
                     document.getElementById(
-                        'tableNo'
+                        'customerName'
                     )?.value.trim() ||
                     '';
 
@@ -3231,7 +3157,9 @@ if (printBtn) {
                 const data =
                     totals();
 
+                if (!currentActiveCashier) return;
                 targetOrder = {
+                    cashierName: currentActiveCashier.full_name || currentActiveCashier.username,
                     receiptNo:
                         document
                             .querySelector(
@@ -3242,7 +3170,7 @@ if (printBtn) {
                         'RECEIPT',
 
                     orderType,
-                    tableNo,
+                    customerName,
                     note:
                         activeNote,
                     items:
@@ -3455,7 +3383,7 @@ function renderOnlineOrders(orders) {
                     </div>
                     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                         ${(order.payment_method === 'GCash' && order.payment_status === 'Pending') ? `
-                            <button type="button" class="pos-online-verify-btn" onclick="verifyOnlineGCashPayment(${order.id}, '${escapeHtml(order.payment_reference || '')}')">Verify GCash</button>
+                            <button type="button" class="pos-online-verify-btn" onclick="verifyOnlineGCashPayment(${Number(order.id)})">Verify GCash</button>
                         ` : ''}
                         ${order.order_type === 'ONLINE' ? `
                             <a class="pos-online-manage-btn" href="../delivery/index.php">Manage Delivery</a>
@@ -3471,7 +3399,7 @@ function renderOnlineOrders(orders) {
     }).join('');
 }
 
-window.verifyOnlineGCashPayment = async function(orderId, ref) {
+window.verifyOnlineGCashPayment = async function(orderId) {
     const order = onlineOrdersData.find(o => Number(o.id) === Number(orderId));
     if (window.kkConfirm) {
         const confirmed = await window.kkConfirm({
@@ -3479,7 +3407,7 @@ window.verifyOnlineGCashPayment = async function(orderId, ref) {
             details: [
                 { label: 'Order Number', value: order?.order_no || ('#' + orderId) },
                 { label: 'Order Total', value: peso.format(Number(order?.total || 0)) },
-                { label: 'GCash Reference', value: ref || order?.payment_reference || 'N/A' }
+                { label: 'GCash Reference', value: order?.payment_reference || 'N/A' }
             ],
             message: 'Confirm that you have verified this GCash payment in your account before marking this order as Paid.',
             confirmText: 'Verify GCash Payment',
@@ -3490,13 +3418,11 @@ window.verifyOnlineGCashPayment = async function(orderId, ref) {
     }
     try {
         const csrf = typeof KK_CSRF_TOKEN !== 'undefined' ? KK_CSRF_TOKEN : '';
-        const res = await fetch('../reports/complete_online_payment.php', {
+        const res = await fetch('payment_verification.php', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-Token': csrf
-            },
-            body: JSON.stringify({ order_id: Number(orderId), csrf_token: csrf })
+            headers: { 'Accept': 'application/json' },
+            body: new URLSearchParams({ action: 'verify_payment', order_id: orderId,
+                proof_id: order?.food_proof_id || '', csrf_token: csrf })
         });
         const data = await res.json();
         if (data.ok) {

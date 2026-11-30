@@ -154,45 +154,30 @@ if ($role === 'admin') {
     $recentStmt->execute();
     $recent = $recentStmt->fetchAll();
 
+    $settledOrders = kk_report_paid_orders_sql();
     $topItemsStmt = $conn->prepare("
-        SELECT oi.item_name, SUM(oi.quantity) AS quantity_sold,
-               COALESCE(mi.image, '') AS image,
-               COALESCE(c.category_name, 'Main Dish') AS category_name
+        SELECT oi.item_name, c.category_name,
+               SUM(oi.quantity - COALESCE(oi.voided_quantity, 0)) AS quantity_sold,
+               SUM((oi.quantity - COALESCE(oi.voided_quantity, 0)) * oi.price) AS revenue
         FROM order_items oi
-        INNER JOIN orders o ON o.id = oi.order_id
+        JOIN ($settledOrders) o ON o.id = oi.order_id
         LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
         LEFT JOIN categories c ON c.id = mi.category_id
-        WHERE o.paid_at IS NOT NULL
-          AND o.paid_at >= :start
-          AND o.paid_at < :end
+        WHERE o.report_paid_at >= :start AND o.report_paid_at < :end
           AND o.status NOT IN ('Cancelled','Voided','Refunded')
-        GROUP BY oi.item_name
-        ORDER BY quantity_sold DESC, oi.item_name ASC
+          AND oi.quantity > COALESCE(oi.voided_quantity, 0)
+        GROUP BY oi.menu_item_id, oi.item_name, c.category_name
+        ORDER BY quantity_sold DESC, revenue DESC, oi.menu_item_id, oi.item_name, c.category_name
         LIMIT 5
     ");
+    $rankingFrom = $today;
     $topItemsStmt->execute([':start' => $todayStart, ':end' => $tomorrowStart]);
     $topItems = $topItemsStmt->fetchAll();
-
-    // Fallback to all-time or past 30 days if today has few orders
-    if (empty($topItems)) {
-        $topItemsStmt2 = $conn->prepare("
-            SELECT oi.item_name, SUM(oi.quantity) AS quantity_sold,
-                   COALESCE(mi.image, '') AS image,
-                   COALESCE(c.category_name, 'Main Dish') AS category_name
-            FROM order_items oi
-            INNER JOIN orders o ON o.id = oi.order_id
-            LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
-            LEFT JOIN categories c ON c.id = mi.category_id
-            WHERE o.paid_at IS NOT NULL
-              AND o.status NOT IN ('Cancelled','Voided','Refunded')
-            GROUP BY oi.item_name
-            ORDER BY quantity_sold DESC, oi.item_name ASC
-            LIMIT 5
-        ");
-        $topItemsStmt2->execute();
-        $topItems = $topItemsStmt2->fetchAll();
+    if (!$topItems) {
+        $rankingFrom = dashboard_scalar($conn, "SELECT DATE(MIN(report_paid_at)) FROM ($settledOrders) paid") ?: $today;
+        $topItemsStmt->execute([':start' => $rankingFrom . ' 00:00:00', ':end' => $tomorrowStart]);
+        $topItems = $topItemsStmt->fetchAll();
     }
-
     // Additional admin analytics:
     // Total 7-day revenue, 30-day revenue, and yearly revenue
     $rev7Total = array_sum($data7);
@@ -236,7 +221,7 @@ if ($role === 'admin') {
     $alertStockItemsStmt = $conn->query("
         SELECT item_name, stock, price
         FROM menu_items
-        WHERE is_archived = 0 AND stock <= 5 AND category_id != 6
+        JOIN categories c ON c.id = menu_items.category_id WHERE menu_items.is_archived = 0 AND menu_items.availability = 'Available' AND stock BETWEEN 1 AND 5 AND c.category_name <> 'Bilao Favorites'
         ORDER BY stock ASC, item_name ASC
         LIMIT 5
     ");
@@ -373,7 +358,7 @@ if ($role === 'admin') {
     ", [':start' => $todayStart, ':end' => $tomorrowStart]);
 
     $kitchenRecentStmt = $conn->query("
-        SELECT o.order_no, o.order_type, o.table_no, o.status, o.kitchen_queued_at
+        SELECT o.order_no, o.order_type, o.table_no, o.customer_name, o.queue_no, o.status, o.kitchen_queued_at
         FROM orders o
         WHERE o.status IN ('Pending','Preparing','Ready') AND $kitchenVisible
         ORDER BY o.kitchen_queued_at ASC
@@ -1156,7 +1141,7 @@ include ROOT_PATH . '/includes/header.php';
                                     default => 'status-pill-warning',
                                 };
                                 ?>
-                                <tr>
+                                <tr data-transaction="<?= e($row['order_no']) ?>" tabindex="0" style="cursor:pointer">
                                     <td><strong style="color:#0f172a;"><?= e($row['order_no']) ?></strong></td>
                                     <td>
                                         <span style="font-weight:500;"><?= e(ucfirst(strtolower($row['order_type']))) ?></span>
@@ -1190,9 +1175,9 @@ include ROOT_PATH . '/includes/header.php';
                     <div class="panel-header" style="margin-bottom:14px;">
                         <div class="panel-title-group">
                             <h2>Top-Selling Products</h2>
-                            <p>Highest performing dishes</p>
+                            <p><?= $rankingFrom === $today ? 'By quantity sold today' : 'By quantity sold, all time' ?></p>
                         </div>
-                        <a href="<?= BASE_URL ?>/modules/reports/sales_performance.php" class="muted" style="font-size:0.8rem; font-weight:600; color:var(--primary-hover);">View Report →</a>
+                        <a href="<?= BASE_URL ?>/modules/reports/index.php?tab=products&amp;from_date=<?= e($rankingFrom) ?>&amp;to_date=<?= e($today) ?>" class="muted" style="font-size:0.8rem; font-weight:600; color:var(--primary-hover);">View best sellers →</a>
                     </div>
 
                     <div class="top-product-list">
@@ -1225,7 +1210,7 @@ include ROOT_PATH . '/includes/header.php';
                             <h2 style="font-size:1.02rem;">Low Stock Alerts</h2>
                             <p>Items requiring inventory replenishment</p>
                         </div>
-                        <a href="<?= BASE_URL ?>/modules/inventory/index.php" class="muted" style="font-size:0.8rem; font-weight:600; color:var(--primary-hover);">Inventory →</a>
+                        <a href="<?= BASE_URL ?>/modules/inventory/index.php?stock_filter=low#inventory-list" class="muted" style="font-size:0.8rem; font-weight:600; color:var(--primary-hover);">View low-stock items →</a>
                     </div>
 
                     <div>
@@ -1427,7 +1412,7 @@ include ROOT_PATH . '/includes/header.php';
         <div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Type</th><th>Total</th><th>Status</th><th>Date</th></tr></thead><tbody>
             <?php foreach ($myRecent as $row): ?>
                 <?php $status = $row['status'] ?: 'Pending'; ?>
-                <tr><td><?= e($row['order_no']) ?></td><td><?= e($row['order_type']) ?></td><td><?= money($row['total']) ?></td><td><?= e($status) ?></td><td><?= e(date('M d, Y h:i A', strtotime($row['created_at']))) ?></td></tr>
+                <tr data-transaction="<?= e($row['order_no']) ?>" tabindex="0" style="cursor:pointer"><td><?= e($row['order_no']) ?></td><td><?= e($row['order_type']) ?></td><td><?= money($row['total']) ?></td><td><?= e($status) ?></td><td><?= e(date('M d, Y h:i A', strtotime($row['created_at']))) ?></td></tr>
             <?php endforeach; ?>
             <?php if (!$myRecent): ?><tr><td colspan="5" class="muted" style="text-align:center;padding:28px;">No orders found.</td></tr><?php endif; ?>
         </tbody></table></div>
@@ -1462,8 +1447,8 @@ include ROOT_PATH . '/includes/header.php';
 
     <section class="card" style="margin-top:24px">
         <div class="page-head" style="margin-bottom:16px;"><div><h2>Kitchen Queue</h2><p class="muted">Current orders that still need kitchen action.</p></div></div>
-        <div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Type</th><th>Table</th><th>Status</th><th>Queued</th></tr></thead><tbody>
-            <?php foreach ($kitchenRecent as $row): ?><tr><td><?= e($row['order_no']) ?></td><td><?= e($row['order_type']) ?></td><td><?= e($row['table_no'] ?: '—') ?></td><td><?= e($row['status']) ?></td><td><?= $row['kitchen_queued_at'] ? e(date('M d, Y h:i A', strtotime($row['kitchen_queued_at']))) : '—' ?></td></tr><?php endforeach; ?>
+        <div class="table-wrap"><table><thead><tr><th>Order No.</th><th>Type</th><th>Customer / Callout</th><th>Status</th><th>Queued</th></tr></thead><tbody>
+            <?php foreach ($kitchenRecent as $row): ?><tr><td><?= e($row['order_no']) ?></td><td><?= e($row['order_type']) ?></td><td><?= e($row['table_no'] ? 'Table ' . $row['table_no'] : ($row['customer_name'] === 'Walk-in Customer' ? '#' . $row['queue_no'] : $row['customer_name'])) ?></td><td><?= e($row['status']) ?></td><td><?= $row['kitchen_queued_at'] ? e(date('M d, Y h:i A', strtotime($row['kitchen_queued_at']))) : '—' ?></td></tr><?php endforeach; ?>
             <?php if (!$kitchenRecent): ?><tr><td colspan="5" class="muted" style="text-align:center;padding:28px;">No active kitchen orders.</td></tr><?php endif; ?>
         </tbody></table></div>
     </section>
@@ -1476,4 +1461,5 @@ include ROOT_PATH . '/includes/header.php';
     </section>
 <?php endif; ?>
 
+<?php $showTransactionDialog = true; ?>
 <?php include ROOT_PATH . '/includes/footer.php'; ?>

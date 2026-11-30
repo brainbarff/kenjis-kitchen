@@ -1923,7 +1923,15 @@ function kk_fail_delivery_order(PDO $conn, int $orderId, int $staffId, string $n
  * Complete an Out-for-Delivery order as Delivered & Handed to Customer (Within Lagro COD/GCash & Outside Lagro).
  * Must run inside an active DB transaction.
  */
-function kk_complete_delivery_order(PDO $conn, int $orderId, int $staffId, string $roleKey, bool $cashCollectedConfirmed = false): array
+function kk_finish_elapsed_handovers(PDO $conn): void
+{
+    $conn->exec("UPDATE orders o JOIN delivery_dispatches d ON d.order_id=o.id
+        SET o.status='Served', o.served_at=DATE_ADD(d.delivered_at, INTERVAL 3 MINUTE), o.served_by=d.updated_by
+        WHERE o.order_channel='ONLINE' AND o.order_type='ONLINE' AND o.status='Ready'
+        AND d.status='Delivered' AND d.delivered_at <= DATE_SUB(NOW(), INTERVAL 3 MINUTE)");
+}
+
+function kk_complete_delivery_order(PDO $conn, int $orderId, ?int $staffId, string $roleKey, bool $cashCollectedConfirmed = false, bool $awaitReceipt = false): array
 {
     if (!$conn->inTransaction()) {
         throw new LogicException('Completing delivery requires an active transaction.');
@@ -2036,6 +2044,7 @@ function kk_complete_delivery_order(PDO $conn, int $orderId, int $staffId, strin
 
     $conn->prepare("UPDATE delivery_dispatches SET status = 'Delivered', delivered_at = CURRENT_TIMESTAMP, updated_by = ? WHERE id = ?")
         ->execute([$staffId, (int)$dispatch['id']]);
+    if ($awaitReceipt) return ['order_no' => $order['order_no']];
     $orderUpdate = $conn->prepare("UPDATE orders SET status = 'Served', served_at = CURRENT_TIMESTAMP, served_by = ?, paid_at = COALESCE(paid_at, CURRENT_TIMESTAMP) WHERE id = ? AND status = 'Ready'");
     $orderUpdate->execute([$staffId, $orderId]);
     if ($orderUpdate->rowCount() !== 1) {

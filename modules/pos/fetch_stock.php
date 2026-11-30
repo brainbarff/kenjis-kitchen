@@ -10,12 +10,12 @@ header('Pragma: no-cache');
 
 try {
     $stmt = $conn->query("
-        SELECT id, stock, availability
-        FROM menu_items
-        WHERE is_archived = 0
-        ORDER BY id ASC
+        SELECT m.id, m.stock, m.availability, m.item_name, c.category_name
+        FROM menu_items m JOIN categories c ON c.id=m.category_id
+        WHERE m.is_archived=0 ORDER BY m.id
     ");
     $items = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    kk_sale_stock($conn, $items);
 
     echo json_encode([
         'ok' => true,
