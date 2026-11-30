@@ -48,15 +48,16 @@ function customer_cancel_stock_plan(PDO $conn, array $order): array
         if (isset($plan[$id])) throw new DomainException('Duplicate stock deductions require staff investigation.');
         $plan[$id] = (int)$log['quantity'];
     }
-    $items = $conn->prepare('SELECT quantity, voided_quantity FROM order_items WHERE order_id = ? ORDER BY id FOR UPDATE');
+    $reservations = kk_bilao_reservations($conn,$order['order_no']);
+    $items = $conn->prepare('SELECT menu_item_id, quantity, voided_quantity FROM order_items WHERE order_id = ? ORDER BY id FOR UPDATE');
     $items->execute([$order['id']]);
     $quantity = 0;
     foreach ($items->fetchAll() as $item) {
         if ((int)$item['voided_quantity'] !== 0 || (int)$item['quantity'] <= 0) throw new DomainException('Adjusted order items require staff investigation.');
-        $quantity += (int)$item['quantity'];
+        if (!isset($reservations[$item['menu_item_id']])) $quantity += (int)$item['quantity'];
     }
     if ((int)$order['inventory_deducted'] === 0 && !$plan) return [];
-    if ((int)$order['inventory_deducted'] !== 1 || !$plan || array_sum($plan) !== $quantity) {
+    if ((int)$order['inventory_deducted'] !== 1 || (!$plan && !$reservations) || array_sum($plan) !== $quantity) {
         throw new DomainException('Stock deductions cannot be confirmed. Staff must investigate before cancellation.');
     }
     ksort($plan);
@@ -70,6 +71,7 @@ function customer_cancel_apply(PDO $conn, array $order, array $plan, int $actor,
     if ($update->rowCount() !== 1) throw new DomainException('Order status changed. Refresh your orders.');
     $stock = $conn->prepare("UPDATE menu_items SET availability = CASE WHEN (stock + ?) > 0 AND is_archived = 0 AND availability = 'Unavailable' THEN 'Available' ELSE availability END, stock = stock + ? WHERE id = ?");
     $log = $conn->prepare("INSERT INTO inventory_logs (menu_item_id, user_id, action, quantity, remarks) VALUES (?, ?, 'Stock In', ?, ?)");
+    kk_restore_order_eggs($conn,$order['order_no'],$actor);
     foreach ($plan as $id => $qty) {
         $stock->execute([$qty, $qty, $id]);
         if ($stock->rowCount() !== 1) throw new DomainException('A stock item is missing. Staff investigation is required.');

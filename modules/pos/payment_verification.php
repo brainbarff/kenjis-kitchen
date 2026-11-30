@@ -31,10 +31,6 @@ if ($userRole === 'cashier') {
     $shiftStmt = $conn->prepare("SELECT id FROM cashier_shifts WHERE user_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1");
     $shiftStmt->execute([$userId]);
     $cashierShiftId = $shiftStmt->fetchColumn() ?: null;
-    if (!$cashierShiftId && !empty($_SESSION['pos_active_cashier']['id'])) {
-        $shiftStmt->execute([(int)$_SESSION['pos_active_cashier']['id']]);
-        $cashierShiftId = $shiftStmt->fetchColumn() ?: null;
-    }
 }
 
 if (empty($_SESSION['csrf_token'])) {
@@ -99,6 +95,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['flash_msg'] = "Error verifying payment: " . $e->getMessage();
             $_SESSION['flash_msg_type'] = 'error';
         }
+        if (($_SERVER['HTTP_ACCEPT'] ?? '') === 'application/json') {
+            header('Content-Type: application/json');
+            $ok = $_SESSION['flash_msg_type'] === 'success';
+            http_response_code($ok ? 200 : 409);
+            echo json_encode(['ok' => $ok, 'message' => $_SESSION['flash_msg']]);
+            unset($_SESSION['flash_msg'], $_SESSION['flash_msg_type']);
+            exit;
+        }
         redirect('/modules/pos/payment_verification.php');
     }
 
@@ -139,17 +143,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $rejectProof->execute([$userId, $reason, $proofId, $orderId]);
             if ($rejectProof->rowCount() !== 1) throw new RuntimeException('Payment proof changed during review.');
 
-            if ($newCount >= 3) {
-                $conn->prepare('UPDATE orders SET qr_submission_count = ? WHERE id = ?')->execute([$newCount, $orderId]);
-                if (cancel_pending_gcash_order($conn, $orderId, 'Payment proof rejected 3 times', $userId) === null) {
-                    throw new RuntimeException('Order changed during cancellation.');
-                }
-                $statusMsg = "Order #{$order['order_no']} has reached 3 rejected proofs and was CANCELLED. Stock has been restored.";
-            } else {
-                $timeoutMinutes = qr_payment_timeout_minutes($conn);
-                $conn->prepare("UPDATE orders SET payment_verification_status = 'Rejected', qr_submission_count = ?, payment_auto_cancel_at = DATE_ADD(NOW(), INTERVAL ? MINUTE), locked_by_user_id = NULL, locked_at = NULL WHERE id = ?")->execute([$newCount, $timeoutMinutes, $orderId]);
-                $statusMsg = "Payment proof rejected for Order #{$order['order_no']}. Customer may re-submit up to 3 times (Current: $newCount/3).";
+            $conn->prepare('UPDATE orders SET qr_submission_count = ? WHERE id = ?')->execute([$newCount, $orderId]);
+            if (cancel_pending_gcash_order($conn, $orderId, $reason, $userId) === null) {
+                throw new RuntimeException('Order changed during cancellation.');
             }
+            $statusMsg = "Order #{$order['order_no']} cancelled. Reserved stock has been restored.";
 
             log_audit($conn, 'qr_payment_rejected', 'order', (string)$orderId, "Payment rejected by {$currentUser['username']} (Reason: $reason)");
 
@@ -426,7 +424,7 @@ include ROOT_PATH . '/includes/header.php';
 <div id="rejectModal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:9999; justify-content:center; align-items:center;">
     <div style="background:#fff; border-radius:12px; width:95%; max-width:440px; padding:24px; box-shadow:0 10px 25px rgba(0,0,0,0.2);">
         <h3 style="margin-top:0;" id="rejectModalTitle">Reject Payment Proof</h3>
-        <p class="muted" style="font-size:14px;">Please specify why this payment proof could not be verified. Customers can submit another proof unless this is their third rejection, which cancels the order.</p>
+        <p class="muted" style="font-size:14px;">Please specify why this payment proof could not be verified. Rejecting the proof cancels the order and restores reserved stock.</p>
         <form method="POST">
             <input type="hidden" name="csrf_token" value="<?= e($csrf) ?>">
             <input type="hidden" name="action" value="reject_payment">

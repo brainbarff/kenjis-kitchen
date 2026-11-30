@@ -125,7 +125,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $itemsStmt->execute([$orderId]);
                 $restock = $conn->prepare("UPDATE menu_items SET availability = CASE WHEN availability = 'Unavailable' AND is_archived = 0 AND (stock + ?) > 0 THEN 'Available' ELSE availability END, stock = stock + ? WHERE id = ?");
                 $stockLog = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Stock In', ?, ?)");
+                kk_restore_order_eggs($conn,$order['order_no'],$userId);
+                $reservations = kk_bilao_reservations($conn,$order['order_no']);
                 foreach ($itemsStmt->fetchAll() as $item) {
+                    if (isset($reservations[$item['menu_item_id']])) continue;
                     $qty = (int)$item['qty'];
                     if ($qty < 1) continue;
                     $restock->execute([$qty, $qty, (int)$item['menu_item_id']]);
@@ -282,7 +285,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     } else {
                         $restock = $conn->prepare("UPDATE menu_items SET availability = CASE WHEN is_archived = 0 AND availability = 'Unavailable' AND (stock + ?) > 0 THEN 'Available' ELSE availability END, stock = stock + ? WHERE id = ?");
                         $stockLog = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Stock In', ?, ?)");
-                        foreach ($items as $it) {
+                        kk_restore_order_eggs($conn,$order['order_no'],$userId);
+                $reservations = kk_bilao_reservations($conn,$order['order_no']);
+                foreach ($items as $it) {
+                    if (isset($reservations[$it['menu_item_id']])) continue;
                             $qty = (int)$it['qty'];
                             if ($qty < 1) continue;
                             $restock->execute([$qty, $qty, (int)$it['menu_item_id']]);

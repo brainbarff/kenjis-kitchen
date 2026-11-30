@@ -66,7 +66,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $categoryId = (int) ($request['category_id'] ?? 0);
         $quantity = $request['quantity'] !== null ? (int) $request['quantity'] : null;
 
-        if (in_array($type, ['Stock In', 'Stock Out', 'Adjustment'], true)) {
+        $manifest = json_decode($request['payload'] ?? '',true)['manifest'] ?? null;
+        if ($type === 'Stock In' && $manifest) {
+            kk_apply_restock_manifest($conn, $manifest, $requestId, (int) $_SESSION['u_id']);
+        } elseif (in_array($type, ['Stock In', 'Stock Out', 'Adjustment'], true)) {
             if ($menuItemId <= 0 || $quantity === null || $quantity < 1) {
                 throw new RuntimeException('The stock approval request contains invalid details.');
             }
@@ -590,6 +593,12 @@ tr.approval-row-highlight td { background:#fffbeb!important; box-shadow:inset 0 
                             $contextHtml = '<div class="approval-context-line"><span class="approval-context-pill is-danger">Deactivates category from menu</span></div>';
                         }
 
+                        if (!empty($payloadData['manifest'])) {
+                            $targetTitle = 'Restock manifest';
+                            $contextHtml = '<ul>';
+                            foreach ($payloadData['manifest'] as $line) $contextHtml .= '<li>'.e($line['name']).' +'.(int)$line['qty'].'</li>';
+                            $contextHtml .= '</ul>';
+                        }
                         $remarksText = trim((string) ($row['remarks'] ?? ''));
                         $isHighlighted = $highlightId > 0 && $highlightId === (int) $row['id'];
                         ?>
@@ -678,7 +687,8 @@ tr.approval-row-highlight td { background:#fffbeb!important; box-shadow:inset 0 
                         ?>
                         <tr>
                             <td><strong>#<?= e($row['id']) ?></strong><div class="approval-summary muted"><?= e($typeLabel) ?></div></td>
-                            <td><?= e($targetTitle) ?></td>
+                            <td><?= e(!empty($payloadData['manifest']) ? 'Restock manifest' : $targetTitle) ?>
+                            <?php foreach (($payloadData['manifest'] ?? []) as $line): ?><div><?= e($line['name']) ?> +<?= (int)$line['qty'] ?></div><?php endforeach; ?></td>
                             <td><?= e($row['requester_name'] ?? 'Unknown User') ?></td>
                             <td><span class="badge <?= $row['status'] === 'Approved' ? 'badge-success' : 'badge-danger' ?>"><?= e($row['status']) ?></span><?php if ($row['status'] === 'Rejected' && !empty($row['review_notes'])): ?><div class="approval-summary muted" style="max-width:260px;font-size:12px;overflow-wrap:anywhere;"><?= e($row['review_notes']) ?></div><?php endif; ?></td>
                             <td><?= e($row['reviewer_name'] ?? 'Admin') ?></td>

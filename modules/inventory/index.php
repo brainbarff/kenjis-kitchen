@@ -41,8 +41,9 @@ if (!in_array($stockFilter, ['available', 'low', 'out'], true)) {
     $stockFilter = '';
 }
 $stockConditions = [
-    'low' => 'menu_items.stock > 0 AND menu_items.stock <= 5',
-    'out' => 'menu_items.stock = 0 OR menu_items.availability != \'Available\''
+    'available' => "menu_items.availability='Available' AND (categories.category_name='Bilao Favorites' OR menu_items.stock>5)",
+    'low' => "categories.category_name <> 'Bilao Favorites' AND menu_items.stock BETWEEN 1 AND 5 AND menu_items.availability='Available'",
+    'out' => "menu_items.availability <> 'Available' OR (categories.category_name <> 'Bilao Favorites' AND menu_items.stock<=0)"
 ];
 $inventoryListTitle = [
     'available' => 'Available Stock Items',
@@ -75,6 +76,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $action = $_POST['action'] ?? '';
+
+    if ($action === 'bilao_toggle') {
+        $state = $_POST['availability'] ?? '';
+        if (in_array($state, ['Available','Unavailable'], true)) {
+            $conn->prepare("UPDATE menu_items m JOIN categories c ON c.id=m.category_id SET m.availability=? WHERE m.id=? AND m.is_archived=0 AND c.category_name='Bilao Favorites'")
+                ->execute([$state,(int)($_POST['menu_item_id'] ?? 0)]);
+        }
+        redirect('/modules/inventory/index.php');
+    }
+    if ($action === 'manifest') {
+        try {
+            $lines = [];
+            $lookup = $conn->prepare("SELECT m.item_name FROM menu_items m JOIN categories c ON c.id=m.category_id WHERE m.id=? AND m.is_archived=0 AND c.category_name <> 'Bilao Favorites'");
+            foreach (($_POST['quantities'] ?? []) as $id => $raw) {
+                if ($raw === '') continue;
+                $qty = filter_var($raw,FILTER_VALIDATE_INT);
+                if (!$qty || $qty < 1 || $qty > 10000) throw new RuntimeException('Enter quantities from 1 to 10000.');
+                $lookup->execute([(int)$id]);
+                $name = $lookup->fetchColumn();
+                if (!$name) throw new RuntimeException('An item is no longer available for restocking.');
+                $lines[(int)$id] = ['name'=>$name,'qty'=>$qty];
+            }
+            if (!$lines) throw new RuntimeException('Enter a quantity for at least one item.');
+            ksort($lines,SORT_NUMERIC);
+            $conn->prepare("INSERT INTO approval_requests(request_type,payload,remarks,requested_by) VALUES('Stock In',?,'Restock manifest',?)")
+                ->execute([json_encode(['manifest'=>$lines],JSON_THROW_ON_ERROR),$_SESSION['u_id']]);
+            $_SESSION['flash_msg'] = 'Restock manifest submitted for approval.';
+        } catch (Throwable $e) {
+            $_SESSION['flash_msg'] = $e->getMessage();
+            $_SESSION['flash_type'] = 'danger';
+        }
+        redirect('/modules/inventory/index.php');
+    }
 
     if ($action === 'archive_request') {
         if (!$isInventory || $isAdmin) {
@@ -138,7 +172,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         try {
-            $stmt = $conn->prepare("SELECT id, item_name, stock, is_archived FROM menu_items WHERE id = ? LIMIT 1");
+            $stmt = $conn->prepare("SELECT m.id, m.item_name, m.stock, m.is_archived FROM menu_items m JOIN categories c ON c.id=m.category_id WHERE m.id=? AND c.category_name <> 'Bilao Favorites'");
             $stmt->execute([$id]);
             $item = $stmt->fetch();
 
@@ -243,9 +277,12 @@ if ($isInventory && !$isAdmin) {
 }
 
 $totalProductsCount = (int) $conn->query("SELECT COUNT(*) FROM menu_items WHERE is_archived = 0")->fetchColumn();
-$availableStockCount = (int) $conn->query("SELECT COUNT(*) FROM menu_items WHERE is_archived = 0 AND stock > 5 AND availability = 'Available'")->fetchColumn();
-$lowStockCount = (int) $conn->query("SELECT COUNT(*) FROM menu_items WHERE is_archived = 0 AND stock BETWEEN 1 AND 5")->fetchColumn();
-$outOfStockCount = (int) $conn->query("SELECT COUNT(*) FROM menu_items WHERE is_archived = 0 AND (stock = 0 OR availability != 'Available')")->fetchColumn();
+$stockCounts = $conn->query("SELECT COALESCE(SUM({$stockConditions['available']}),0) AS available,
+    COALESCE(SUM({$stockConditions['low']}),0) AS low, COALESCE(SUM({$stockConditions['out']}),0) AS exhausted
+    FROM menu_items JOIN categories ON categories.id=menu_items.category_id WHERE menu_items.is_archived=0")->fetch();
+$availableStockCount = (int)$stockCounts['available'];
+$lowStockCount = (int)$stockCounts['low'];
+$outOfStockCount = (int)$stockCounts['exhausted'];
 $stockSummary = [
     'low_total' => $lowStockCount,
     'out_total' => $outOfStockCount
@@ -253,12 +290,8 @@ $stockSummary = [
 
 $inventoryWhere = 'WHERE menu_items.is_archived = 0';
 if ($inventoryCategory > 0) $inventoryWhere .= ' AND menu_items.category_id = :category_id';
-if ($stockFilter === 'low') {
-    $inventoryWhere .= ' AND (' . $stockConditions['low'] . ')';
-} elseif ($stockFilter === 'out') {
-    $inventoryWhere .= ' AND (' . $stockConditions['out'] . ')';
-} elseif ($stockFilter === 'available') {
-    $inventoryWhere .= " AND menu_items.stock > 5 AND menu_items.availability = 'Available'";
+if (isset($stockConditions[$stockFilter])) {
+    $inventoryWhere .= ' AND (' . $stockConditions[$stockFilter] . ')';
 }
 if ($inventorySearch !== '') {
     $inventoryWhere .= ' AND (menu_items.item_name LIKE :search_name OR categories.category_name LIKE :search_category)';
@@ -1026,6 +1059,7 @@ html {
             <i class="bi bi-plus-lg"></i> Add / Edit Products
         </a>
     <?php endif; ?>
+    <button class="btn btn-secondary" onclick="openRestockModal()"><i class="bi bi-box-arrow-in-down"></i> Batch Restock</button>
 </div>
 
 <!-- Product Inventory Table matching HueSuite reference -->
@@ -1072,7 +1106,7 @@ html {
                     <?php
                     $stockValue = (int) $row['stock'];
                     $isAvailable = $stockValue > 5 && $row['availability'] === 'Available';
-                    $isLow = $stockValue > 0 && $stockValue <= 5;
+                    $isLow = $stockValue > 0 && $stockValue <= 5 && $row['availability'] === 'Available';
                     $isOut = $stockValue <= 0 || $row['availability'] !== 'Available';
 
                     $fillPct = min(100, max(0, ($stockValue / 50) * 100));
@@ -1083,7 +1117,7 @@ html {
                             <div class="inv-product-cell">
                                 <img src="<?= e(menu_image_url($row['image'] ?? '') ?: BASE_URL . '/assets/img/food-placeholder.svg') ?>" alt="<?= e($row['item_name']) ?>" class="inv-item-img" loading="lazy" onerror="this.onerror=null;this.src='<?= BASE_URL ?>/assets/img/food-placeholder.svg';">
                                 <div class="inv-item-info">
-                                    <span class="inv-item-name"><?= e($row['item_name']) ?></span>
+                                    <span class="inv-item-name"><?= e($row['item_name'] === 'Fried Egg' ? 'Eggs (physical pieces)' : $row['item_name']) ?></span>
                                     <span class="inv-item-category">₱<?= number_format((float)$row['price'], 2) ?></span>
                                 </div>
                             </div>
@@ -1092,15 +1126,16 @@ html {
                             <span style="font-weight:600;color:#475569;"><?= e($row['category_name']) ?></span>
                         </td>
                         <td>
+                            <?php if ($row['category_name'] === 'Bilao Favorites'): ?>By reservation<?php else: ?>
                             <div class="stock-meter-wrap">
                                 <span class="stock-meter-val" style="color:<?= $fillColor ?>;"><?= $stockValue ?></span>
                                 <div class="stock-meter-bar">
                                     <div class="stock-meter-fill" style="width:<?= $fillPct ?>%;background:<?= $fillColor ?>;"></div>
                                 </div>
                             </div>
-                        </td>
+                        <?php endif; ?></td>
                         <td>
-                            <?php if ($isAvailable): ?>
+                            <?php if ($row['category_name'] === 'Bilao Favorites'): ?><?= e($row['availability']) ?><?php elseif ($isAvailable): ?>
                                 <span class="badge-inv-available"><i class="bi bi-check-circle-fill" style="font-size:0.75rem;"></i> Available</span>
                             <?php elseif ($isLow): ?>
                                 <span class="badge-inv-low"><i class="bi bi-exclamation-triangle-fill" style="font-size:0.75rem;"></i> Low Stock</span>
@@ -1114,9 +1149,13 @@ html {
                         </td>
                         <td style="text-align:right;">
                             <div style="display:inline-flex;gap:6px;justify-content:flex-end;">
-                                <button type="button" class="btn-action-adjust" onclick="quickSelectProduct(<?= e(json_encode($row['item_name'])) ?>, <?= $stockValue ?>, <?= (int)$row['id'] ?>)" title="Adjust or Stock In/Out">
+                                <?php if ($row['category_name'] === 'Bilao Favorites'): ?>
+                                <form method="post"><?= csrf_field() ?><input type="hidden" name="action" value="bilao_toggle"><input type="hidden" name="menu_item_id" value="<?= (int)$row['id'] ?>">
+                                <button class="btn-action-adjust" name="availability" type="button" data-bilao-confirm data-product-name="<?= e($row['item_name']) ?>" value="<?= $row['availability'] === 'Available' ? 'Unavailable' : 'Available' ?>"><?= $row['availability'] === 'Available' ? 'Pause reservations' : 'Open reservations' ?></button></form>
+                                <?php else: ?><button type="button" class="btn-action-adjust" onclick="quickSelectProduct(<?= e(json_encode($row['item_name'])) ?>, <?= $stockValue ?>, <?= (int)$row['id'] ?>)" title="Adjust or Stock In/Out">
                                     <i class="bi bi-sliders"></i> Adjust
                                 </button>
+                                <?php endif; ?>
                                 <?php if ($isAdmin): ?>
                                     <a href="<?= e(BASE_URL . '/modules/menu/index.php?menu_search=' . urlencode($row['item_name'])) ?>" class="btn-action-adjust" title="Edit in Menu">
                                         <i class="bi bi-pencil-square"></i> Edit
@@ -1143,6 +1182,151 @@ html {
 </section>
 
 <!-- Stock Movement Form Card -->
+<style>
+#bilaoConfirmDialog, #restockManifestModal { width:min(620px,92vw); border:0; border-top:4px solid #efb920; border-radius:16px; padding:24px; color:#302a20 }
+#bilaoConfirmDialog::backdrop, #restockManifestModal::backdrop { background:#19150fb3 }
+#restockManifestModal table { width:100%; border-collapse:collapse }
+#restockManifestModal td,#restockManifestModal th { padding:9px; text-align:left; border-bottom:1px solid #eee5d6 }
+#restockManifestModal :is(th,td):nth-child(n+2) { text-align:center; vertical-align:middle; font-variant-numeric:tabular-nums }
+#restockManifestModal .manifest-qty input { text-align:center }
+#restockManifestModal th { position:sticky; top:0; background:#fff7e5 }
+#restockManifestModal tbody tr:nth-child(even) { background:#fcf8f0 }
+.manifest-category { display:table; margin-top:3px; padding:2px 8px; border-radius:20px; background:#eeeae4; color:#605b52; font-size:.75rem }
+.manifest-qty { display:inline-flex; align-items:center; gap:4px; padding:4px 8px; border:1px solid #d9cebb; border-radius:9px; background:white; color:#6c604e }
+.manifest-qty input { width:4rem; border:0; padding:4px }
+#bilaoConfirmDialog footer { display:flex; justify-content:flex-end; gap:8px; margin-top:20px }
+#restockManifestModal { width:min(680px,94vw); max-height:92vh; box-sizing:border-box }
+#restockManifestModal h2 { margin:0; font-size:1.25rem }
+#restockManifestModal h2 i { color:#916300 }
+#restockManifestModal h2 + p { color:#685f51; font-size:.9rem; margin:8px 0 20px }
+#manifestSearch { box-sizing:border-box; width:100%; border:1px solid #d9cebb; border-radius:10px; padding:10px 14px; font:inherit; background:#fffdf8 }
+#manifestSearch:focus-visible,.manifest-qty:focus-within { outline:2px solid #bc8100; outline-offset:2px }
+.manifest-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top:10px }
+.manifest-filters label { display:grid; gap:4px; color:#685f51; font-size:.85rem }
+.manifest-filters select { width:100%; padding:7px; border:1px solid #d9cebb; border-radius:8px; background:white; color:#302a20 }
+.manifest-qty input:focus { outline:none }
+.manifest-actions { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap }
+#manifestError { color:#993510; background:#fff2e4; border-radius:8px; padding:10px 12px }
+#manifestConfirm { width:min(440px,92vw); box-sizing:border-box; border:0; border-top:4px solid #efb920; border-radius:16px; padding:24px; color:#302a20 }
+#manifestConfirm::backdrop { background:#19150f88 }
+#manifestConfirm h2 { font-size:1.2rem; margin:0 }
+#manifestReview { list-style:none; max-height:35vh; overflow:auto; padding:0; margin:16px 0 }
+#manifestReview li { display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-bottom:1px solid #eee5d6 }
+</style>
+<dialog id="bilaoConfirmDialog" aria-labelledby="bilaoConfirmTitle" aria-describedby="bilaoConfirmMessage">
+<h2 id="bilaoConfirmTitle"><i class="bi bi-exclamation-triangle-fill" style="color:#d97706;"></i> <span id="bilaoConfirmHeading">Update Bilao Availability</span></h2>
+<p id="bilaoConfirmMessage"></p>
+<footer><button type="button" class="btn btn-secondary" autofocus onclick="this.closest('dialog').close()">Cancel</button>
+<button type="button" class="btn btn-primary" id="confirmBilaoChange">Confirm</button></footer>
+</dialog>
+<dialog id="restockManifestModal" aria-labelledby="restockTitle">
+<button type="button" class="btn btn-secondary" style="float:right" aria-label="Close" onclick="this.closest('dialog').close()">&times;</button>
+<h2 id="restockTitle"><i class="bi bi-cart-plus"></i> Batch Restock Request</h2>
+<p>Enter incoming stock quantities to submit for Admin approval.</p>
+<form method="post" id="manifestForm" novalidate><?= csrf_field() ?><input type="hidden" name="action" value="manifest">
+<input type="text" id="manifestSearch" aria-label="Search product to restock" placeholder="Search product to restock..." style="width:100%">
+<div class="manifest-filters">
+<label>Category<select id="manifestCategory"><option value="">All categories</option>
+<?php foreach ($inventoryCategories as $category): if ($category['category_name'] === 'Bilao Favorites') continue; ?>
+<option value="<?= (int)$category['id'] ?>"><?= e($category['category_name']) ?></option>
+<?php endforeach; ?></select></label>
+<label>Stock status<select id="manifestStatus"><option value="">All stock</option><option value="available">Available</option><option value="low">Low stock</option><option value="out">Out of stock</option></select></label>
+</div>
+<div style="max-height:48vh;overflow:auto;margin:16px 0"><table><thead><tr><th>Item Name</th><th>Current Stock</th><th>Add Stock</th></tr></thead><tbody>
+<?php foreach ($items as $item): if ($item['category_name'] === 'Bilao Favorites') continue; ?>
+<tr data-category="<?= (int)$item['category_id'] ?>" data-status="<?= $item['availability'] !== 'Available' || $item['stock'] <= 0 ? 'out' : ($item['stock'] <= 5 ? 'low' : 'available') ?>"><td><?= e($item['item_name']) ?><small class="manifest-category"><?= e($item['category_name']) ?></small></td><td><?= (int)$item['stock'] ?></td><td><label class="manifest-qty">+ <input type="number" min="1" max="10000" aria-label="Add stock for <?= e($item['item_name']) ?>" name="quantities[<?= (int)$item['id'] ?>]"> pcs</label></td></tr>
+<?php endforeach; ?></tbody></table></div>
+<p id="manifestEmpty" role="status" hidden>No products match these filters.</p>
+<p id="manifestError" role="alert" hidden></p>
+<div class="manifest-actions"><button class="btn btn-primary">Submit Batch for Admin Approval</button></div>
+</form></dialog>
+<dialog id="manifestConfirm" aria-labelledby="manifestConfirmTitle">
+<h2 id="manifestConfirmTitle">Send batch restock request?</h2>
+<p>Stock will be added once an Admin approves these quantities.</p>
+<ul id="manifestReview"></ul>
+<div class="manifest-actions"><button type="button" class="btn btn-secondary" autofocus onclick="this.closest('dialog').close()">Back to editing</button>
+<button type="button" class="btn btn-primary" id="sendManifest">Send request</button></div>
+</dialog>
+<script>
+const bilaoDialog = document.getElementById('bilaoConfirmDialog');
+let pendingBilaoButton;
+document.querySelectorAll('[data-bilao-confirm]').forEach(button => {
+    button.addEventListener('click', () => {
+        pendingBilaoButton = button;
+        const pausing = button.value === 'Unavailable';
+        const action = pausing ? 'Pause Reservations' : 'Open Reservations';
+        document.getElementById('bilaoConfirmHeading').textContent = action + '?';
+        document.getElementById('bilaoConfirmMessage').textContent = pausing
+            ? 'Pause reservations for ' + button.dataset.productName + '? This dish will be unavailable for new orders in both POS and online ordering.'
+            : 'Open reservations for ' + button.dataset.productName + '? This dish will be available for new orders in both POS and online ordering.';
+        document.getElementById('confirmBilaoChange').textContent = action;
+        bilaoDialog.showModal();
+    });
+});
+document.getElementById('confirmBilaoChange').addEventListener('click', () => {
+    const button = pendingBilaoButton;
+    bilaoDialog.close();
+    button.type = 'submit';
+    button.form.requestSubmit(button);
+    button.type = 'button';
+});
+function openRestockModal(){document.getElementById('restockManifestModal').showModal()}
+const manifestForm = document.getElementById('manifestForm');
+const manifestConfirm = document.getElementById('manifestConfirm');
+const manifestError = document.getElementById('manifestError');
+manifestForm.addEventListener('input', () => { manifestError.hidden = true; });
+manifestForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const review = document.getElementById('manifestReview');
+    review.replaceChildren();
+    for (const input of manifestForm.querySelectorAll('input[type="number"]')) {
+        if (!input.validity.valid || (input.value && !/^\d+$/.test(input.value))) {
+            const search = document.getElementById('manifestSearch');
+            search.value = '';
+            manifestCategory.value = '';
+            manifestStatus.value = '';
+            search.dispatchEvent(new Event('input'));
+            manifestError.textContent = 'Enter a whole quantity from 1 to 10,000.';
+            manifestError.hidden = false;
+            input.focus();
+            return;
+        }
+        if (!input.value) continue;
+        const line = document.createElement('li');
+        const quantity = document.createElement('strong');
+        quantity.textContent = '+' + input.value;
+        line.append(input.closest('tr').cells[0].firstChild.textContent, quantity);
+        review.append(line);
+    }
+    if (!review.children.length) {
+        manifestError.textContent = 'Enter a quantity for at least one item.';
+        manifestError.hidden = false;
+        return;
+    }
+    manifestConfirm.showModal();
+});
+document.getElementById('sendManifest').addEventListener('click', function () {
+    this.disabled = true;
+    manifestForm.submit();
+});
+const manifestCategory = document.getElementById('manifestCategory');
+const manifestStatus = document.getElementById('manifestStatus');
+const manifestSearch = document.getElementById('manifestSearch');
+function filterManifest() {
+    const query = manifestSearch.value.trim().toLowerCase();
+    let visible = 0;
+    document.querySelectorAll('#restockManifestModal tbody tr').forEach(row => {
+        row.hidden = !row.cells[0].textContent.toLowerCase().includes(query)
+            || (manifestCategory.value !== '' && row.dataset.category !== manifestCategory.value)
+            || (manifestStatus.value !== '' && row.dataset.status !== manifestStatus.value);
+        if (!row.hidden) visible++;
+    });
+    document.getElementById('manifestEmpty').hidden = visible > 0;
+}
+manifestSearch.addEventListener('input', filterManifest);
+manifestCategory.addEventListener('change', filterManifest);
+manifestStatus.addEventListener('change', filterManifest);
+</script>
 <section class="stock-drawer-card" id="stockMovementSection">
     <div class="stock-drawer-head">
         <div><h2>Stock Movement &amp; Adjustments</h2></div>
@@ -1159,7 +1343,7 @@ html {
             <input type="text" id="menuItemInput" class="stock-item-input" list="menuItemOptions" placeholder="Search a product, or use Adjust in the list above" autocomplete="off" required>
 
             <datalist id="menuItemOptions">
-                <?php foreach ($items as $item): ?>
+                <?php foreach ($items as $item): if ($item['category_name'] === 'Bilao Favorites') continue; ?>
                     <option value="<?= e($item['item_name']) ?>"></option>
                 <?php endforeach; ?>
             </datalist>
@@ -1289,7 +1473,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'name' => $item['item_name'],
             'stock' => (int) $item['stock']
         ];
-    }, $items), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
+    }, array_values(array_filter($items, static fn($item) => $item['category_name'] !== 'Bilao Favorites'))), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?>;
 
     const normalizeName = value => String(value || '').trim().toLowerCase();
 

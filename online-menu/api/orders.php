@@ -185,6 +185,7 @@ function handle_geocode_address_request(array $input): void
 }
 
 $action = $_GET['action'] ?? '';
+if (in_array($action, ['track','detail','history'], true)) { require_customer_id($conn); kk_finish_elapsed_handovers($conn); }
 
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 
@@ -263,7 +264,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         $orderId = filter_var($_GET['order_id'] ?? null, FILTER_VALIDATE_INT);
         if (!$orderId || $orderId < 1) order_json(['status' => 'error', 'message' => 'Invalid order.'], 400);
 
-        $stmt = $conn->prepare("SELECT o.id, o.order_no, o.queue_no, o.order_type, o.status, o.customer_name, o.customer_phone, o.created_at, o.preparing_at, o.ready_at, o.served_at, o.subtotal, o.discount, o.tax, o.total, o.delivery_address, o.delivery_lat, o.delivery_lng, o.delivery_mode, o.coverage_status, o.coverage_boundary_version, o.courier_booking_by, o.delivery_tracking_url, o.courier_tracking_status, o.courier_tracking_verified_at, o.courier_tracking_rejection_reason, o.payment_verification_status, o.notes, p.payment_method, p.payment_reference, p.payment_status, (p.payment_proof_path IS NOT NULL AND p.payment_proof_path <> '') AS has_payment_proof, r.receipt_no, r.email_status AS receipt_email_status, d.status AS delivery_status, d.rider_name, d.out_at, d.delivered_at, tpd.booking_service AS tp_service, tpd.delivery_fee AS tp_fee, tpd.tracking_reference AS tp_tracking_ref, tpd.fee_paid AS tp_fee_paid, tpd.status AS tp_status, tpp.verification_status AS tp_fee_proof_status, tpp.reference_number AS tp_fee_ref, tpp.rejection_reason AS tp_fee_rejection_reason, EXISTS(SELECT 1 FROM transaction_requests tr WHERE tr.order_id = o.id AND tr.request_type = 'Cancel Delivery' AND tr.status = 'Pending') AS cancellation_requested FROM orders o LEFT JOIN payments p ON p.order_id = o.id LEFT JOIN receipts r ON r.order_id = o.id LEFT JOIN delivery_dispatches d ON d.order_id = o.id LEFT JOIN thirdparty_deliveries tpd ON tpd.order_id = o.id LEFT JOIN payment_proofs tpp ON tpp.id = COALESCE(tpd.fee_payment_proof_id, (SELECT MAX(pp2.id) FROM payment_proofs pp2 WHERE pp2.order_id = o.id AND pp2.payment_type = 'thirdparty_delivery')) WHERE o.id = ? AND o.user_id = ? AND o.order_channel = 'ONLINE' LIMIT 1");
+        $stmt = $conn->prepare("SELECT o.id, o.order_no, o.queue_no, o.order_type, o.status, o.customer_name, o.customer_phone, o.created_at, o.preparing_at, o.ready_at, o.served_at, o.subtotal, o.discount, o.tax, o.total, o.delivery_address, o.delivery_lat, o.delivery_lng, o.delivery_mode, o.coverage_status, o.coverage_boundary_version, o.courier_booking_by, o.delivery_tracking_url, o.courier_tracking_status, o.courier_tracking_verified_at, o.courier_tracking_rejection_reason, o.payment_verification_status, o.cancel_reason, o.notes, p.payment_method, p.payment_reference, p.payment_status, (p.payment_proof_path IS NOT NULL AND p.payment_proof_path <> '') AS has_payment_proof, r.receipt_no, r.email_status AS receipt_email_status, d.status AS delivery_status, GREATEST(0,180-TIMESTAMPDIFF(SECOND,d.delivered_at,NOW())) AS receipt_seconds, d.rider_name, d.out_at, d.delivered_at, tpd.booking_service AS tp_service, tpd.delivery_fee AS tp_fee, tpd.tracking_reference AS tp_tracking_ref, tpd.fee_paid AS tp_fee_paid, tpd.status AS tp_status, tpp.verification_status AS tp_fee_proof_status, tpp.reference_number AS tp_fee_ref, tpp.rejection_reason AS tp_fee_rejection_reason, EXISTS(SELECT 1 FROM transaction_requests tr WHERE tr.order_id = o.id AND tr.request_type = 'Cancel Delivery' AND tr.status = 'Pending') AS cancellation_requested FROM orders o LEFT JOIN payments p ON p.order_id = o.id LEFT JOIN receipts r ON r.order_id = o.id LEFT JOIN delivery_dispatches d ON d.order_id = o.id LEFT JOIN thirdparty_deliveries tpd ON tpd.order_id = o.id LEFT JOIN payment_proofs tpp ON tpp.id = COALESCE(tpd.fee_payment_proof_id, (SELECT MAX(pp2.id) FROM payment_proofs pp2 WHERE pp2.order_id = o.id AND pp2.payment_type = 'thirdparty_delivery')) WHERE o.id = ? AND o.user_id = ? AND o.order_channel = 'ONLINE' LIMIT 1");
         $stmt->execute([$orderId, $customerId]);
         $order = $stmt->fetch();
         if (!$order) order_json(['status' => 'error', 'message' => 'Order not found.'], 404);
@@ -285,7 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             order_json(['status' => 'success', 'data' => $order]);
         }
 
-        $stmt = $conn->prepare("SELECT o.id, o.order_no, o.queue_no, o.order_type, o.status, o.customer_name, o.created_at, o.preparing_at, o.ready_at, o.served_at, o.total, o.delivery_mode, o.coverage_status, o.courier_booking_by, o.delivery_tracking_url, o.courier_tracking_status, o.courier_tracking_verified_at, o.courier_tracking_rejection_reason, o.payment_verification_status, o.notes, p.payment_method, p.payment_reference, p.payment_status, (p.payment_proof_path IS NOT NULL AND p.payment_proof_path <> '') AS has_payment_proof, r.receipt_no, r.email_status AS receipt_email_status, d.status AS delivery_status, d.out_at, d.delivered_at, tpd.booking_service AS tp_service, tpd.delivery_fee AS tp_fee, tpd.tracking_reference AS tp_tracking_ref, tpd.fee_paid AS tp_fee_paid, tpd.status AS tp_status, tpp.verification_status AS tp_fee_proof_status, tpp.reference_number AS tp_fee_ref, tpp.rejection_reason AS tp_fee_rejection_reason, EXISTS(SELECT 1 FROM transaction_requests tr WHERE tr.order_id = o.id AND tr.request_type = 'Cancel Delivery' AND tr.status = 'Pending') AS cancellation_requested FROM orders o LEFT JOIN payments p ON p.order_id = o.id LEFT JOIN receipts r ON r.order_id = o.id LEFT JOIN delivery_dispatches d ON d.order_id = o.id LEFT JOIN thirdparty_deliveries tpd ON tpd.order_id = o.id LEFT JOIN payment_proofs tpp ON tpp.id = COALESCE(tpd.fee_payment_proof_id, (SELECT MAX(pp2.id) FROM payment_proofs pp2 WHERE pp2.order_id = o.id AND pp2.payment_type = 'thirdparty_delivery')) WHERE o.user_id = ? AND o.order_channel = 'ONLINE' ORDER BY o.id DESC LIMIT 50");
+        $stmt = $conn->prepare("SELECT o.id, o.order_no, o.queue_no, o.order_type, o.status, o.customer_name, o.created_at, o.preparing_at, o.ready_at, o.served_at, o.total, o.delivery_mode, o.coverage_status, o.courier_booking_by, o.delivery_tracking_url, o.courier_tracking_status, o.courier_tracking_verified_at, o.courier_tracking_rejection_reason, o.payment_verification_status, o.cancel_reason, o.notes, p.payment_method, p.payment_reference, p.payment_status, (p.payment_proof_path IS NOT NULL AND p.payment_proof_path <> '') AS has_payment_proof, r.receipt_no, r.email_status AS receipt_email_status, d.status AS delivery_status, d.out_at, d.delivered_at, tpd.booking_service AS tp_service, tpd.delivery_fee AS tp_fee, tpd.tracking_reference AS tp_tracking_ref, tpd.fee_paid AS tp_fee_paid, tpd.status AS tp_status, tpp.verification_status AS tp_fee_proof_status, tpp.reference_number AS tp_fee_ref, tpp.rejection_reason AS tp_fee_rejection_reason, EXISTS(SELECT 1 FROM transaction_requests tr WHERE tr.order_id = o.id AND tr.request_type = 'Cancel Delivery' AND tr.status = 'Pending') AS cancellation_requested FROM orders o LEFT JOIN payments p ON p.order_id = o.id LEFT JOIN receipts r ON r.order_id = o.id LEFT JOIN delivery_dispatches d ON d.order_id = o.id LEFT JOIN thirdparty_deliveries tpd ON tpd.order_id = o.id LEFT JOIN payment_proofs tpp ON tpp.id = COALESCE(tpd.fee_payment_proof_id, (SELECT MAX(pp2.id) FROM payment_proofs pp2 WHERE pp2.order_id = o.id AND pp2.payment_type = 'thirdparty_delivery')) WHERE o.user_id = ? AND o.order_channel = 'ONLINE' ORDER BY o.id DESC LIMIT 50");
         $stmt->execute([$customerId]);
         $history = $stmt->fetchAll();
         $cancelOrder = $conn->prepare("SELECT * FROM orders WHERE id = ? AND user_id = ? AND order_channel = 'ONLINE'");
@@ -324,6 +325,28 @@ if ($action === 'geocode_address') {
 }
 
 $customerId = require_customer_id($conn);
+if ($action === 'received') {
+    if (!verify_csrf_token($data['csrf_token'] ?? '')) order_json(['status'=>'error','message'=>'Reload your orders.'],403);
+    try {
+        $conn->beginTransaction();
+        $id = (int)($data['order_id'] ?? 0);
+        $stmt = $conn->prepare("SELECT id,status FROM orders WHERE id=? AND user_id=? AND order_type='ONLINE' AND order_channel='ONLINE' FOR UPDATE");
+        $stmt->execute([$id,$customerId]);
+        $order = $stmt->fetch();
+        if (!$order) throw new RuntimeException('Order unavailable.');
+        if ($order['status'] !== 'Served') {
+            $finish = $conn->prepare("UPDATE orders o JOIN delivery_dispatches d ON d.order_id=o.id SET o.status='Served',o.served_at=NOW(),o.served_by=d.updated_by WHERE o.id=? AND o.status='Ready' AND d.status='Delivered'");
+            $finish->execute([$id]);
+            if (!$finish->rowCount()) kk_complete_delivery_order($conn,$id,null,'customer');
+            log_audit($conn,'customer_received','order',(string)$id,'Receipt confirmed by customer #' . $customerId);
+        }
+        $conn->commit();
+        order_json(['status'=>'success']);
+    } catch (Throwable $e) {
+        if ($conn->inTransaction()) $conn->rollBack();
+        order_json(['status'=>'error','message'=>$e->getMessage()],409);
+    }
+}
 if ($action === 'cancel') {
     if (!is_array($data) || !verify_csrf_token($data['csrf_token'] ?? null)) order_json(['status' => 'error', 'message' => 'Reload your orders and try again.'], 403);
     $reason = trim((string)($data['reason'] ?? ''));
@@ -679,7 +702,7 @@ try {
         }
         $totalQtyForId = (int)($requestedByMenuId[$menuId] ?? 0);
         $availStock = max(0, (int)$product['stock']);
-        if ($totalQtyForId > 0 && $availStock < $totalQtyForId) {
+        if ($product['category_name'] !== 'Bilao Favorites' && $totalQtyForId > 0 && $availStock < $totalQtyForId) {
             if ($availStock <= 0) {
                 throw new RuntimeException($product['item_name'] . ' is currently out of stock - remaining stock was claimed by an earlier walk-in or online order.');
             }
@@ -874,9 +897,14 @@ try {
         }
     }
 
+    kk_reserve_silog_eggs($conn,$lockedProducts,$requestedByMenuId,$orderNo,$customerId);
     $deductStmt = $conn->prepare("UPDATE menu_items SET stock = stock - ?, availability = CASE WHEN stock <= 0 THEN 'Unavailable' ELSE availability END WHERE id = ? AND is_archived = 0 AND availability = 'Available' AND stock >= ?");
     $logStmt = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Order Deduction', ?, ?)");
     foreach ($requestedByMenuId as $menuId => $totalQty) {
+        if ($lockedProducts[$menuId]['category_name'] === 'Bilao Favorites') {
+            $logStmt->execute([$menuId,$customerId,0,'Bilao reservation '.$orderNo]);
+            continue;
+        }
         $deductStmt->execute([$totalQty, $menuId, $totalQty]);
         if ($deductStmt->rowCount() !== 1) {
             throw new RuntimeException(($lockedProducts[$menuId]['item_name'] ?? 'Selected item') . ' does not have enough stock.');

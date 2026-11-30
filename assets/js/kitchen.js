@@ -101,7 +101,7 @@ function getTableOrChannelBadge(order) {
         return `<span class="kds-table-badge"><i class="bi bi-truck"></i> Delivery (${sub})</span>`;
     }
     if (order.order_type === 'DINE-IN') {
-        return `<span class="kds-table-badge"><i class="bi bi-geo-alt-fill"></i> Table ${escapeHtml(order.table_no || 'TBD')}</span>`;
+        return `<span class="kds-table-badge"><i class="bi bi-geo-alt-fill"></i> ${escapeHtml(order.table_no ? 'Table ' + order.table_no : (order.customer_name === 'Walk-in Customer' ? '#' + order.queue_no : order.customer_name))}</span>`;
     }
     if (order.order_channel === 'ONLINE' && order.order_type !== 'ONLINE') {
         return `<span class="kds-table-badge"><i class="bi bi-bag-check-fill"></i> Online Pickup</span>`;

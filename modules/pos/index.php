@@ -5,6 +5,8 @@ require_once ROOT_PATH . '/api/price_helpers.php';
 require_once ROOT_PATH . '/includes/gcash_verification.php';
 require_role(['admin', 'cashier']);
 
+require_once ROOT_PATH . '/includes/pos_cashier.php';
+$posOperator = pos_active_cashier($conn);
 processPendingPriceUpdates($conn);
 expire_overdue_gcash_orders($conn, (int)(current_user()['id'] ?? 0) ?: null);
 
@@ -28,6 +30,7 @@ $raw_items = $conn->query("
     ORDER BY categories.sort_order ASC, menu_items.sort_order ASC
 ")->fetchAll();
 
+kk_sale_stock($conn, $raw_items);
 $bilaoCatId = null;
 $silogCatId = null;
 foreach ($categories as $cat) {
@@ -843,6 +846,7 @@ include ROOT_PATH . '/includes/header.php';
         border-color: #e2e8f0;
     }
 
+    #customerName[aria-invalid="true"] { border:2px solid #b42318; }
     .receipt-form-top {
         flex-shrink: 0;
         display: grid;
@@ -1275,28 +1279,8 @@ include ROOT_PATH . '/includes/header.php';
         color: #b91c1c;
     }
 
-    .discount-control {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-    }
 
-    .discount-control input {
-        width: 58px;
-        height: 22px;
-        padding: 1px 6px;
-        font-size: 0.8rem;
-        border: 1px solid #cbd5e1;
-        border-radius: 4px;
-        text-align: right;
-        box-sizing: border-box;
-    }
 
-    .discount-control span {
-        font-size: 0.76rem;
-        font-weight: 700;
-        color: #475569;
-    }
 
     .discount-amount {
         min-width: 72px;
@@ -2168,9 +2152,6 @@ include ROOT_PATH . '/includes/header.php';
     .pos-page .pos-discount-quick-btns { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; margin:5px 0 6px; }
     .pos-page .pos-disc-btn { border-color:#dfd6c3; background:#fcfaf4; color:#4b4335; border-radius:7px; padding:5px 6px; font-size:0.74rem; white-space:nowrap; }
     .pos-page .discount-line { display:flex!important; align-items:center; justify-content:space-between; gap:8px; }
-    .pos-page .discount-line-left { display:inline-flex; align-items:center; gap:6px; }
-    .pos-page .discount-control input { width:46px; height:22px; border-color:#dfd6c3; background:#fcfaf4; color:#1f2328; font-weight:700; border-radius:5px; text-align:center; padding:1px 4px; }
-    .pos-page .discount-control span,
     .pos-page .discount-amount { color:#5c5240; min-width:0; }
     .pos-page .receipt-cash-row { background:#fcfaf3; border:1px solid #e6dec8; border-radius:8px; padding:6px 10px; }
     .pos-page .receipt-cash-row label { color:#5c5240; }
@@ -2331,7 +2312,7 @@ include ROOT_PATH . '/includes/header.php';
                         <?php endif; ?>
 
                         <span class="stock-badge <?= ($init_stock <= 0 || $init_availability !== 'Available') ? 'out-of-stock' : ($init_stock <= 5 ? 'low-stock' : '') ?>">
-                            <?= $init_availability !== 'Available' ? 'Unavailable' : ($init_stock <= 0 ? 'Out of Stock' : ($init_stock <= 5 ? 'Only ' . e($init_stock) . ' left' : e($init_stock) . ' pcs left')) ?>
+                            <?= $init_availability !== 'Available' ? 'Unavailable' : 'Open for reservations' ?>
                         </span>
 
                         <img src="<?= e($default_img_url) ?>" alt="<?= e($dish) ?>">
@@ -2401,7 +2382,6 @@ include ROOT_PATH . '/includes/header.php';
                         <span class="badge" id="activeCashierBadge" style="background:#f5f5f3; color:#242424; font-size:13px; padding:8px 10px; border-radius:8px; font-weight:600;">
                             <i class="bi bi-person-badge"></i> <span id="activeCashierName">Checking...</span>
                         </span>
-                        <button type="button" onclick="promptSwitchCashier()" title="Switch Cashier" style="background:none; border:none; color:#64748b; cursor:pointer; font-size:12px; padding:0; text-decoration:underline;">Switch</button>
                     </div>
                 </div>
 
@@ -2433,8 +2413,8 @@ include ROOT_PATH . '/includes/header.php';
             </div>
 
             <div class="field">
-                <label for="tableNo">Table No.</label>
-                <input id="tableNo" type="text" inputmode="none" readonly maxlength="2" placeholder="1-10" data-keypad-type="table" aria-label="Table number">
+                <label for="customerName">Customer Name</label>
+                <input id="customerName" type="text" maxlength="100" autocomplete="off">
             </div>
         </div>
 
@@ -2489,23 +2469,7 @@ include ROOT_PATH . '/includes/header.php';
                 </div>
 
                 <div class="discount-line">
-                    <div class="discount-line-left">
-                        <span>Discount</span>
-                        <div class="discount-control">
-                            <input
-                                id="discount"
-                                type="number"
-                                min="0"
-                                max="100"
-                                step="0.01"
-                                value="0"
-                                inputmode="decimal"
-                                aria-label="Custom discount percentage"
-                                title="Custom discount percentage"
-                            >
-                            <span>%</span>
-                        </div>
-                    </div>
+                    <span>Discount</span>
                     <strong class="discount-amount" id="discountAmount">-₱0.00</strong>
                 </div>
 
@@ -2678,16 +2642,17 @@ include ROOT_PATH . '/includes/header.php';
                 <label style="display:block; font-size:0.82rem; font-weight:700; color:#3b352a; margin-bottom:5px;">
                     Customer Full Name <span style="color:#dc2626;">*</span>
                 </label>
-                <input type="text" id="spCustomerName" placeholder="e.g. Juanita Dela Cruz" required
+                <input type="text" id="spCustomerName" maxlength="100" placeholder="e.g. Juanita Dela Cruz" required
                     style="width:100%; font-size:0.95rem; padding:10px 12px; border:1.5px solid #dfd6c3; background:#fcfaf4; border-radius:8px; font-weight:600; color:#1f2328;">
             </div>
 
             <div style="margin-bottom:14px;">
-                <label style="display:block; font-size:0.82rem; font-weight:700; color:#3b352a; margin-bottom:5px;">
+                <label for="spIdNumber" style="display:block; font-size:0.82rem; font-weight:700; color:#3b352a; margin-bottom:5px;">
                     <span id="spIdLabel">Senior Citizen ID / OSCA #</span> <span style="color:#dc2626;">*</span>
                 </label>
-                <input type="text" id="spIdNumber" placeholder="e.g. OSCA-2024-12345" required
+                <input type="text" id="spIdNumber" aria-describedby="spIdHint" required
                     style="width:100%; font-size:0.95rem; padding:10px 12px; border:1.5px solid #dfd6c3; background:#fcfaf4; border-radius:8px; font-weight:600; color:#1f2328;">
+                <small id="spIdHint" style="display:block; margin-top:5px; white-space:normal; overflow-wrap:anywhere; line-height:1.45;">e.g. QC-2024-12345 or 6-digit OSCA No.</small>
             </div>
 
             <div style="margin-bottom:18px; padding:10px 12px; background:#fff8e1; border:1px solid #efd379; border-radius:8px; font-size:0.78rem; color:#5c4300;">
@@ -2812,45 +2777,6 @@ include ROOT_PATH . '/includes/header.php';
 </div>
 
 <!-- 1. Automatic Cashier Authentication Modal -->
-<div id="cashierAuthModalOverlay" style="display:<?= (role_key() === 'admin' || !empty($_SESSION['pos_active_cashier'])) ? 'none' : 'flex' ?>; position:fixed; inset:0; background:rgba(20,20,20,0.65); z-index:999999; backdrop-filter:blur(4px); align-items:center; justify-content:center; padding:16px;">
-    <div style="background:#fffdf9; border:1px solid #e6dfd0; border-top:4px solid #f2c12e; border-radius:20px; width:100%; max-width:420px; padding:32px 28px; box-shadow:0 25px 60px -15px rgba(0,0,0,0.5); text-align:center; position:relative;">
-        <?php if (role_key() === 'admin'): ?>
-        <button type="button" onclick="hideCashierAuthModal()" style="position:absolute; top:18px; right:18px; background:none; border:none; font-size:1.6rem; color:#94a3b8; cursor:pointer; line-height:1; width:32px; height:32px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; transition:background 0.2s, color 0.2s;" onmouseover="this.style.background='#f1f5f9'; this.style.color='#0f172a';" onmouseout="this.style.background='none'; this.style.color='#94a3b8';" title="Close">&times;</button>
-        <?php endif; ?>
-        <div style="width:64px; height:64px; background:#f7c62f; color:#242424; border-radius:18px; display:inline-flex; align-items:center; justify-content:center; font-size:2rem; margin-bottom:16px; box-shadow:none;">
-            <i class="bi bi-person-badge-fill"></i>
-        </div>
-
-        <h3 style="margin:0 0 6px; font-size:1.5rem; font-weight:800; color:#0f172a;">Cashier Sign In</h3>
-        <p style="margin:0 0 22px; font-size:0.88rem; color:#64748b;">Sign in to start taking orders at Kenji's Kitchen.</p>
-
-        <form id="cashierAuthForm" onsubmit="event.preventDefault(); submitCashierLogin();" style="text-align:left;">
-            <div style="margin-bottom:16px;">
-                <label for="cashierUsernameInput" style="display:block; font-size:0.82rem; font-weight:700; color:#334155; margin-bottom:6px;">Cashier Username</label>
-                <div style="position:relative;">
-                    <i class="bi bi-person" style="position:absolute; left:14px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:1.1rem;"></i>
-                    <input type="text" id="cashierUsernameInput" placeholder="e.g. C1 or C2" required style="width:100%; font-size:1rem; padding:11px 14px 11px 40px; border:2px solid #cbd5e1; border-radius:10px; font-weight:600; color:#0f172a; " autocomplete="username" autofocus>
-                </div>
-            </div>
-
-            <div style="margin-bottom:20px;">
-                <label for="cashierPinInput" style="display:block; font-size:0.82rem; font-weight:700; color:#334155; margin-bottom:6px;">4-Digit PIN</label>
-                <div style="position:relative;">
-                    <i class="bi bi-key" style="position:absolute; left:14px; top:50%; transform:translateY(-50%); color:#94a3b8; font-size:1.1rem;"></i>
-                    <input type="password" id="cashierPinInput" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" placeholder="••••" required style="width:100%; font-size:1.4rem; padding:9px 14px 9px 40px; border:2px solid #cbd5e1; border-radius:10px; font-weight:800; letter-spacing:6px; color:#0f172a;" autocomplete="current-password">
-                </div>
-            </div>
-
-            <div id="cashierAuthErrorMsg" style="display:none; color:#dc2626; font-size:0.84rem; font-weight:700; margin-bottom:16px; background:#fee2e2; padding:10px 14px; border-radius:10px;"></div>
-            <div id="cashierAuthSuccessMsg" style="display:none; color:#059669; font-size:0.86rem; font-weight:700; margin-bottom:16px; background:#d1fae5; padding:10px 14px; border-radius:10px;"></div>
-
-            <button type="submit" id="btnCashierLogin" style="width:100%; padding:12px 18px; border:none; background:#f7c62f; color:#242424; font-size:1rem; font-weight:800; border-radius:12px; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:none; transition:all 0.2s;">
-                <i class="bi bi-shield-check"></i> Verify & Access POS
-            </button>
-        </form>
-    </div>
-</div>
-
 <div id="posPrintReceipt" class="pos-print-only"></div>
 
 <script>
@@ -3029,7 +2955,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         if (stock <= 5) {
                             stockBadge.classList.add('low-stock');
                         }
-                        stockBadge.textContent = stock <= 5 ? `Only ${Math.floor(stock)} left` : `${Math.floor(stock)} pcs left`;
+                        stockBadge.textContent = 'Open for reservations';
                     }
                 }
 
@@ -3170,48 +3096,6 @@ async function submitCashDrawerUnlock() {
 // -------------------------------------------------------------
 let currentActiveCashier = null;
 
-async function checkPosCashierAuth() {
-    try {
-        const res = await fetch('<?= BASE_URL ?>/modules/pos/cashier_auth_api.php?action=current');
-        const data = await res.json();
-        if (data.ok && data.authenticated && data.cashier) {
-            setAuthenticatedCashier(data.cashier);
-        } else {
-            showCashierAuthModal();
-        }
-    } catch (e) {
-        showCashierAuthModal();
-    }
-}
-
-function showCashierAuthModal() {
-    const overlay = document.getElementById('cashierAuthModalOverlay');
-    const uInput = document.getElementById('cashierUsernameInput');
-    const pInput = document.getElementById('cashierPinInput');
-    const err = document.getElementById('cashierAuthErrorMsg');
-    const succ = document.getElementById('cashierAuthSuccessMsg');
-    if (err) err.style.display = 'none';
-    if (succ) succ.style.display = 'none';
-    if (uInput) uInput.value = '';
-    if (pInput) pInput.value = '';
-
-    if (overlay) {
-        overlay.style.display = 'flex';
-        document.body.style.overflow = 'hidden';
-    }
-    setTimeout(() => {
-        if (uInput) uInput.focus();
-    }, 150);
-}
-
-function hideCashierAuthModal() {
-    const overlay = document.getElementById('cashierAuthModalOverlay');
-    if (overlay) {
-        overlay.style.display = 'none';
-        document.body.style.overflow = '';
-    }
-}
-
 function setAuthenticatedCashier(cashier) {
     currentActiveCashier = cashier;
     const nameEl = document.getElementById('activeCashierName');
@@ -3224,7 +3108,6 @@ function setAuthenticatedCashier(cashier) {
     if (pinWrap) {
         pinWrap.style.display = isAdminActive ? 'none' : 'block';
     }
-    hideCashierAuthModal();
     loadShiftSummary();
     // After login, check if shift is already open - if not, prompt Cashiers to open one
     if (!isAdminActive) {
@@ -3290,80 +3173,7 @@ async function submitOpenShift() {
     }
 }
 
-async function submitCashierLogin() {
-    const uInput = document.getElementById('cashierUsernameInput');
-    const pInput = document.getElementById('cashierPinInput');
-    const err = document.getElementById('cashierAuthErrorMsg');
-    const succ = document.getElementById('cashierAuthSuccessMsg');
-    const btn = document.getElementById('btnCashierLogin');
-
-    const username = uInput ? uInput.value.trim() : '';
-    const pin = pInput ? pInput.value.trim() : '';
-
-    if (!username || !pin) {
-        if (err) {
-            err.textContent = 'Please enter both Username and 4-digit PIN.';
-            err.style.display = 'block';
-        }
-        return;
-    }
-
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="bi bi-arrow-repeat"></i> Verifying...';
-    }
-
-    try {
-        const res = await fetch('<?= BASE_URL ?>/modules/pos/cashier_auth_api.php?action=login', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-Token': KK_CSRF_TOKEN
-            },
-            body: JSON.stringify({ username, pin })
-        });
-        const data = await res.json();
-        if (data.ok && data.cashier) {
-            if (err) err.style.display = 'none';
-            if (succ) {
-                succ.innerHTML = '<i class="bi bi-check-circle-fill"></i> Welcome, ' + data.cashier.full_name + '! Access granted.';
-                succ.style.display = 'block';
-            }
-            setTimeout(() => {
-                setAuthenticatedCashier(data.cashier);
-            }, 800);
-        } else {
-            if (succ) succ.style.display = 'none';
-            if (err) {
-                err.innerHTML = '<i class="bi bi-exclamation-triangle-fill"></i> ' + (data.msg || 'Authentication failed.');
-                err.style.display = 'block';
-            }
-            if (pInput) { pInput.value = ''; pInput.focus(); }
-        }
-    } catch (e) {
-        if (err) {
-            err.textContent = 'Network or server error verifying cashier credentials.';
-            err.style.display = 'block';
-        }
-    } finally {
-        if (btn) {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="bi bi-shield-check"></i> Verify & Access POS';
-        }
-    }
-}
-
-async function promptSwitchCashier() {
-    try {
-        await fetch('<?= BASE_URL ?>/modules/pos/cashier_auth_api.php?action=logout', { method: 'POST', headers: { 'X-CSRF-Token': KK_CSRF_TOKEN } });
-    } catch (_) {}
-    showCashierAuthModal();
-}
-
-// Automatically initiate cashier check when entering POS
-document.addEventListener('DOMContentLoaded', () => {
-    checkPosCashierAuth();
-});
+document.addEventListener('DOMContentLoaded', () => setAuthenticatedCashier(<?= json_encode($posOperator, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>));
 var KK_CSRF_TOKEN = <?= json_encode(csrf_token(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 
 /* ===== CLOSE SHIFT MODAL ===== */
@@ -3433,7 +3243,7 @@ async function submitEndShift() {
                 Counted: <strong>${fmt(d.closing_cash)}</strong> &nbsp;|&nbsp;
                 Variance: <strong style="color:${varColor}">${variance >= 0 ? '+' : ''}${fmt(d.variance)}</strong>`;
             succBox.style.display = 'block';
-            setTimeout(() => { closeShiftModal(); promptSwitchCashier(); }, 2500);
+            setTimeout(() => { closeShiftModal(); location.reload(); }, 2500);
         } else {
             if (data.msg && data.msg.includes('variance')) {
                 document.getElementById('remarksRequired').style.display = 'inline';

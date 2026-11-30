@@ -46,7 +46,7 @@ $paymentMode = strtolower(trim((string)($data['paymentMode'] ?? 'cash')));
 $cash = (float) ($data['cash'] ?? 0);
 $gcashRef = trim((string)($data['gcashRef'] ?? ''));
 $orderType = trim((string)($data['orderType'] ?? ''));
-$tableNo = trim((string)($data['tableNo'] ?? ''));
+$customerName = trim((string)($data['customerName'] ?? ''));
 $discountPercent = (float)($data['discountPercent'] ?? $data['discount_percent'] ?? 0);
 
 $cashierAttested = !empty($data['cashierAttested']);
@@ -56,8 +56,8 @@ if (!$cart || !in_array($paymentMode, ['cash', 'gcash'], true) || !in_array($ord
     exit;
 }
 
-if ($discountPercent < 0 || $discountPercent > 100) {
-    echo json_encode(['ok' => false, 'msg' => 'Discount must be between 0% and 100%.']);
+if ($discountPercent !== 0.0 && ($discountPercent !== 20.0 || !in_array($data['discountType'] ?? null, ['Senior Citizen', 'PWD'], true))) {
+    echo json_encode(['ok' => false, 'msg' => 'Only the Senior Citizen and PWD discounts are available.']);
     exit;
 }
 
@@ -71,13 +71,14 @@ if ($paymentMode === 'gcash' && !$cashierAttested) {
     exit;
 }
 
-if ($orderType === 'DINE-IN' && (!ctype_digit($tableNo) || (int)$tableNo < 1 || (int)$tableNo > 10)) {
-    echo json_encode(['ok' => false, 'msg' => 'Dine-in table number must be from 1 to 10.']);
+$namePattern = '/^(?=.{3,100}$)\p{L}[\p{L}\p{M} .-]*$/uD';
+if ($orderType === 'DINE-IN' && $customerName === '') {
+    echo json_encode(['ok' => false, 'msg' => 'Please enter Customer Name for dine-in callout.']);
     exit;
 }
-
-if ($orderType !== 'DINE-IN') {
-    $tableNo = '';
+if ($customerName !== '' && !preg_match($namePattern, $customerName)) {
+    echo json_encode(['ok' => false, 'msg' => 'Enter a 3-100 character customer name using letters, spaces, dots or hyphens.']);
+    exit;
 }
 
 try {
@@ -133,7 +134,7 @@ try {
         }
 
         $availStock = max(0, (int)$item['stock']);
-        if ($availStock < $totalRequestedQty) {
+        if ($item['category_name'] !== 'Bilao Favorites' && $availStock < $totalRequestedQty) {
             $conn->rollBack();
             $freshStmt = $conn->prepare("SELECT id, stock, availability FROM menu_items WHERE id IN (" . implode(',', array_fill(0, count($requestedByMenuId), '?')) . ")");
             $freshStmt->execute(array_keys($requestedByMenuId));
@@ -253,7 +254,16 @@ try {
         throw new InvalidArgumentException('Senior/PWD discounts require the customer name and ID number.');
     }
 
-    if ($discountType && in_array($discountType, ['Senior Citizen', 'PWD'], true)) {
+    if ($discountType !== null) {
+        if (!preg_match($namePattern, $discountCustomerName)) {
+            throw new InvalidArgumentException('Enter a valid discount beneficiary name.');
+        }
+        $idPattern = $discountType === 'Senior Citizen'
+            ? '/^(?=.{5,15}$)(?=.*[0-9])[A-Z0-9]+(?:-[A-Z0-9]+)*$/D'
+            : '/^(?:(?=.{8,18}$)[0-9]+(?:-[0-9]+)*|[0-9]{2}-[0-9]{4}-[0-9]{3}-[0-9]{7})$/D';
+        if (!preg_match($idPattern, $discountIdNumber)) {
+            throw new InvalidArgumentException('Invalid ' . $discountType . ' ID format.');
+        }
         // BIR 20% discount applies to individual personal eligible items
         // In Kenji's Kitchen, Bilao Favorites (category 6) is catering/bulk party size, thus excluded
         $eligibleSubtotal = 0.0;
@@ -265,7 +275,7 @@ try {
         }
         $discount = round($eligibleSubtotal * 0.20, 2);
     } else {
-        $discount = round($subtotal * ($discountPercent / 100), 2);
+        $discount = 0.0;
     }
 
     $tax = 0.0;
@@ -288,8 +298,7 @@ try {
         $orderNote = $orderNote ? ($orderNote . " " . $discNote) : $discNote;
     }
     
-    // Customer name: use verified Senior/PWD name if provided, else 'Walk-in Customer'
-    $finalCustomerName = ($discountType && $discountCustomerName) ? $discountCustomerName : 'Walk-in Customer';
+    $finalCustomerName = $customerName !== '' ? $customerName : '#' . $queue;
 
     $userId = (int)$activeCashier['id'];
     $cashierName = $activeCashier['full_name'] ?: $activeCashier['username'];
@@ -306,7 +315,7 @@ try {
     }
     $shiftIdOrNull = $shiftId > 0 ? $shiftId : null;
 
-    $stmt = $conn->prepare("INSERT INTO orders (order_no, queue_no, user_id, shift_id, cashier_name, customer_name, order_type, table_no, order_channel, subtotal, discount, discount_type, discount_id_number, tax, total, notes, status, inventory_deducted, paid_at, kitchen_queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'POS', ?, ?, ?, ?, ?, ?, ?, 'Pending', 1, NOW(), NOW())");
+    $stmt = $conn->prepare("INSERT INTO orders (order_no, queue_no, user_id, shift_id, cashier_name, customer_name, order_type, order_channel, subtotal, discount, discount_type, discount_id_number, tax, total, notes, status, inventory_deducted, paid_at, kitchen_queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'POS', ?, ?, ?, ?, ?, ?, ?, 'Pending', 1, NOW(), NOW())");
     $stmt->execute([
         $order_no,
         $queue,
@@ -315,7 +324,6 @@ try {
         $cashierName,
         $finalCustomerName,
         $orderType,
-        $tableNo !== '' ? $tableNo : null,
         $subtotal,
         $discount,
         $discountType,
@@ -337,12 +345,17 @@ try {
         }
     }
 
+    kk_reserve_silog_eggs($conn,$lockedItems,$requestedByMenuId,$order_no,$userId);
     $deduct = $conn->prepare("UPDATE menu_items SET stock = stock - ?, availability = CASE WHEN stock <= 0 THEN 'Unavailable' ELSE availability END WHERE id = ? AND is_archived = 0 AND availability = 'Available' AND stock >= ?");
     // This records menu stock changes, which are not tied to one ingredient row.
     // inventory_id is therefore intentionally NULL (schema permits it).
     $log = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Order Deduction', ?, ?)");
 
     foreach ($requestedByMenuId as $itemId => $totalRequestedQty) {
+        if ($lockedItems[$itemId]['category_name'] === 'Bilao Favorites') {
+            $log->execute([$itemId,$userId,0,'Bilao reservation '.$order_no]);
+            continue;
+        }
         $deduct->execute([$totalRequestedQty, $itemId, $totalRequestedQty]);
 
         if ($deduct->rowCount() !== 1) {
@@ -412,7 +425,7 @@ try {
         throw new RuntimeException('Failed to create receipt record.');
     }
 
-    $response = ['ok' => true, 'order_no' => $order_no, 'receipt_no' => $receipt_no];
+    $response = ['ok' => true, 'order_no' => $order_no, 'receipt_no' => $receipt_no, 'cashier_name' => $cashierName, 'queue_no' => $queue];
     checkout_request_complete($conn, 'POS', (int)$activeCashier['id'], $requestKey, $order_id, $response);
     $conn->commit();
     echo json_encode($response);

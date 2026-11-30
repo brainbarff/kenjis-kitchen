@@ -83,6 +83,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['login_time'] = date('Y-m-d H:i:s');
                 $_SESSION['force_password_change'] = !empty($user['force_password_change']);
                 kk_create_user_session($conn, (int)$user['id']);
+                log_audit($conn, 'Login', 'user', (string)$user['id'], 'Staff sign-in');
                 if (!empty($user['force_password_change'])) {
                     redirect('/pages/change_password.php');
                 }

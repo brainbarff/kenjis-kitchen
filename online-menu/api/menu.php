@@ -62,6 +62,7 @@ try {
         $stmt = $conn->prepare($sql);
         $stmt->execute($params);
         $items = $stmt->fetchAll();
+        kk_sale_stock($conn, $items);
 
         $filteredItems = [];
         $bilaoVariantInfo = resolve_bilao_variant_states($conn);

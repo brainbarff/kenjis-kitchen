@@ -21,7 +21,7 @@ if ($orderId > 0) {
         SELECT o.*,
                COALESCE(NULLIF(TRIM(o.cashier_name), ''), CASE WHEN o.order_channel = 'POS' THEN u.full_name ELSE 'Online Order' END) as cashier_name,
                CASE WHEN o.order_channel = 'POS' THEN u.username ELSE NULL END as cashier_username,
-               p.payment_method, p.payment_reference, p.amount_paid
+               p.payment_method, COALESCE(NULLIF(p.payment_reference, ''),o.payment_reference) AS payment_reference, p.payment_status, p.amount_paid
         FROM orders o
         LEFT JOIN users u ON u.id = o.user_id
         LEFT JOIN (
@@ -37,7 +37,7 @@ if ($orderId > 0) {
         SELECT o.*,
                COALESCE(NULLIF(TRIM(o.cashier_name), ''), CASE WHEN o.order_channel = 'POS' THEN u.full_name ELSE 'Online Order' END) as cashier_name,
                CASE WHEN o.order_channel = 'POS' THEN u.username ELSE NULL END as cashier_username,
-               p.payment_method, p.payment_reference, p.amount_paid
+               p.payment_method, COALESCE(NULLIF(p.payment_reference, ''),o.payment_reference) AS payment_reference, p.payment_status, p.amount_paid
         FROM orders o
         LEFT JOIN users u ON u.id = o.user_id
         LEFT JOIN (
@@ -71,6 +71,100 @@ $items = $itemStmt->fetchAll(PDO::FETCH_ASSOC);
 $paymentMethod = !empty($order['payment_method']) ? strtoupper($order['payment_method']) : 'CASH';
 $tendered = (float)($order['amount_paid'] ?? $order['total']);
 $change = max(0, $tendered - (float)$order['total']);
+if (($_GET['view'] ?? '') === 'details') {
+    header('Content-Type: text/html; charset=UTF-8');
+    header('X-Kenji-View: transaction');
+    $online = strtoupper($order['order_channel']) === 'ONLINE';
+    $delivery = $online && ($order['order_type'] === 'ONLINE' || in_array($order['fulfillment_mode'], ['LAGRO','OUTSIDE'], true));
+    $typeLabel = $online ? ($delivery ? 'DELIVERY' : 'PICKUP') : $order['order_type'];
+    $details = ['Payment status' => $order['payment_status']];
+    if ($paymentMethod === 'GCASH') {
+        $details['GCash reference number'] = $order['payment_reference'] ?: 'Unrecorded';
+        if (($order['payment_verification_status'] ?? 'None') !== 'None') $details['Payment verification'] = $order['payment_verification_status'];
+    }
+    if ($online) {
+        $details['Contact number'] = $order['customer_phone'];
+        $details['Queue number'] = $order['queue_no'];
+        $notes = trim((string)$order['notes']);
+        if (preg_match('/^\[(Pickup|Delivery): ([^\]]+)\]\s*/', $notes, $schedule)) {
+            $details['Scheduled '.strtolower($schedule[1])] = $schedule[2];
+            $notes = substr($notes, strlen($schedule[0]));
+        }
+        $details['Order notes'] = $notes;
+    }
+    $tracking = '';
+    if ($delivery) {
+        $outside = $order['fulfillment_mode'] === 'OUTSIDE' || $order['coverage_status'] === 'OUTSIDE_LAGRO' || $order['delivery_mode'] === 'CUSTOMER_BOOKED';
+        $details['Delivery area'] = $outside ? 'Outside Greater Lagro' : 'Within Greater Lagro';
+        $details['Delivery address'] = $order['delivery_address'];
+        if ($outside) {
+            $details['Courier booking choice'] = ['STORE'=>'Staff books for customer','CUSTOMER'=>'Customer books the courier'][$order['courier_booking_by']] ?? 'Unrecorded';
+            $tracking = trim((string)$order['delivery_tracking_url']);
+            if (!$tracking) $details['Courier tracking link'] = 'Not provided';
+            $courierStmt = $conn->prepare('SELECT booking_service,tracking_reference,delivery_fee,status FROM thirdparty_deliveries WHERE order_id=? ORDER BY id DESC LIMIT 1');
+            $courierStmt->execute([$order['id']]);
+            if ($courier = $courierStmt->fetch(PDO::FETCH_ASSOC)) {
+                $details['Courier service'] = $courier['booking_service'];
+                $details['Courier reference'] = $courier['tracking_reference'];
+                $details['Separate courier fee'] = money($courier['delivery_fee']);
+                $details['Courier booking status'] = $courier['status'];
+            }
+        }
+        $dispatchStmt = $conn->prepare('SELECT * FROM delivery_dispatches WHERE order_id=?');
+        $dispatchStmt->execute([$order['id']]);
+        if ($dispatch = $dispatchStmt->fetch(PDO::FETCH_ASSOC)) {
+            foreach (['status'=>'Delivery status','rider_name'=>'Rider','rider_phone'=>'Rider contact','out_at'=>'Out for delivery','delivered_at'=>'Delivered','failed_at'=>'Failed at','notes'=>'Dispatch notes'] as $field=>$label) {
+                $details[$label] = $dispatch[$field];
+            }
+        }
+    }
+    $details['Cancellation reason'] = $order['cancel_reason'];
+    $requestStmt = $conn->prepare('SELECT tr.*, requester.full_name AS requester, reviewer.full_name AS reviewer FROM transaction_requests tr LEFT JOIN users requester ON requester.id=tr.requested_by LEFT JOIN users reviewer ON reviewer.id=tr.reviewed_by WHERE tr.order_id=? ORDER BY tr.created_at,tr.id');
+    $requestStmt->execute([$order['id']]);
+    $voidStmt = $conn->prepare("SELECT v.void_type,v.quantity,v.price,v.reason,v.created_at,COALESCE(NULLIF(i.item_name,''),m.item_name) AS item_name FROM void_logs v LEFT JOIN order_items i ON i.id=v.item_id LEFT JOIN menu_items m ON m.id=v.menu_item_id WHERE v.order_id=? ORDER BY v.created_at,v.id");
+    $voidStmt->execute([$order['id']]);
+    $adjustments = $voidStmt->fetchAll(PDO::FETCH_ASSOC);
+    ?>
+    <div class="tx-summary"><h3><?= e($order['order_no']) ?></h3><span><?= e($order['status']) ?></span></div>
+    <p><?= e($typeLabel) ?> &middot; <?= e($order['order_channel']) ?></p>
+    <dl><dt>Customer name</dt><dd><?= e($order['customer_name'] ?: 'Walk-in') ?></dd>
+    <dt>Cashier</dt><dd><?= e($order['cashier_name'] ?: 'Unrecorded') ?></dd>
+    <dt>Payment method</dt><dd><?= e($order['payment_method'] ?: 'Unrecorded') ?></dd>
+    <?php if (in_array($order['discount_type'], ['Senior Citizen','PWD'], true)): ?>
+        <dt>Discount ID</dt><dd><?= e($order['discount_type']) ?> &middot; <?= e($order['discount_id_number'] ?: 'Unrecorded') ?></dd>
+    <?php endif; ?>
+    <?php foreach ($details as $label=>$value): if ($value === null || $value === '') continue; ?>
+        <dt><?= e($label) ?></dt><dd><?= e((string)$value) ?></dd>
+    <?php endforeach; ?>
+    <?php if ($tracking && filter_var($tracking,FILTER_VALIDATE_URL) && in_array(strtolower(parse_url($tracking,PHP_URL_SCHEME)),['http','https'],true)): ?>
+        <dt>Courier tracking link</dt><dd><a href="<?= e($tracking) ?>" target="_blank" rel="noopener noreferrer">Track courier</a></dd>
+    <?php endif; ?></dl>
+    <?php foreach ($requestStmt->fetchAll(PDO::FETCH_ASSOC) as $request): ?>
+        <h4><?= e($request['request_type']) ?> request</h4><dl>
+        <?php foreach (['status'=>'Decision','reason'=>'Reason','requester'=>'Requested by','created_at'=>'Requested at','reviewer'=>'Reviewed by','reviewed_at'=>'Reviewed at','review_notes'=>'Review notes','refund_method'=>'Refund method','refund_reference'=>'Refund reference','refund_confirmed_at'=>'Refund confirmed'] as $key=>$label): if (empty($request[$key])) continue; ?>
+            <dt><?= e($label) ?></dt><dd><?= e($request[$key]) ?></dd>
+        <?php endforeach; ?></dl>
+    <?php endforeach; ?>
+    <?php if ($adjustments): ?><h4>Voids and refunds</h4><dl>
+    <?php foreach ($adjustments as $adjustment): ?>
+        <dt><?= $adjustment['void_type'] === 'refund' ? 'Refund' : 'Void' ?> &middot; <?= e($adjustment['created_at']) ?></dt>
+        <dd><?= (int)$adjustment['quantity'] ?> x <?= e($adjustment['item_name'] ?? 'Item') ?> &middot; <?= money($adjustment['price']*$adjustment['quantity']) ?><br><?= e($adjustment['reason']) ?></dd>
+    <?php endforeach; ?></dl><?php endif; ?>
+    <table><thead><tr><th>Item</th><th>Qty</th><th>Amount</th></tr></thead><tbody>
+    <?php foreach ($items as $item): ?><tr><td><?= e($item['item_title']) ?> <?= e($item['variation'] ?? '') ?></td><td><?= (int)$item['receipt_quantity'] ?></td><td><?= money($item['price']*$item['receipt_quantity']) ?></td></tr><?php endforeach; ?></tbody></table>
+    <dl><dt>Subtotal</dt><dd><?= money($order['subtotal']) ?></dd><dt>Discount</dt><dd><?= money($order['discount']+$order['free_delivery_discount']) ?></dd>
+    <?php if ($order['delivery_fee'] > 0): ?><dt>Delivery fee</dt><dd><?= money($order['delivery_fee']) ?></dd><?php endif; ?>
+    <dt><strong>Total</strong></dt><dd><strong><?= money($order['total']) ?></strong></dd>
+    <?php if ($paymentMethod === 'CASH' && $order['amount_paid'] !== null): ?>
+        <dt>Amount tendered</dt><dd><?= money($tendered) ?></dd>
+        <dt>Change</dt><dd><?= money($change) ?></dd>
+    <?php endif; ?>
+    </dl>
+    <h4>Order timeline</h4><dl class="tx-timeline"><?php foreach (['created_at'=>'Placed','paid_at'=>'Paid','preparing_at'=>'Preparing','ready_at'=>'Ready','served_at'=>'Served','cancelled_at'=>'Cancelled'] as $column=>$label):
+        if (!empty($order[$column])): ?><dt><?= e($label) ?></dt><dd><?= e(date('M j, Y g:i:s A', strtotime($order[$column]))) ?></dd><?php endif; endforeach; ?></dl>
+    <div class="tx-actions"><a class="tx-receipt" target="_blank" rel="noopener" href="<?= e(BASE_URL) ?>/modules/pos/receipt.php?order_id=<?= (int)$order['id'] ?>"><i class="bi bi-receipt" aria-hidden="true"></i> View receipt</a></div>
+    <?php exit;
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -214,13 +308,13 @@ $change = max(0, $tendered - (float)$order['total']);
 </head>
 <body>
 
-    <div class="no-print">
+    <div class="no-print" style="background:white;border-top:4px solid #efb920;border-radius:12px;padding:16px;align-items:center"><strong style="width:100%">Kenji's Kitchen | Receipt preview</strong>
         <label class="paper-control" for="receipt-paper">Paper width <select id="receipt-paper"><option value="58">PT-210 / 58 mm (48 mm print area)</option><option value="80">80 mm</option></select></label>
         <button class="btn" onclick="printReceipt()"><i class="bi bi-printer-fill"></i> Print Receipt</button>
-        <button class="btn btn-secondary" onclick="window.close()"><i class="bi bi-x-lg"></i> Close</button>
+        <button class="btn btn-secondary" onclick="const dialog = window.parent.document.getElementById('transactionDialog'); if (dialog) dialog.close(); else window.close();"><i class="bi bi-x-lg"></i> Close</button>
     </div>
 
-    <p class="no-print print-help">PT-210: use the narrow paper setting (48 mm printable area). On Windows, install its compatible driver; on Android, use a compatible print service or printer app. iPhone/iPad support is not confirmed for this model. Select the printer, match its paper size, use 100% scale and no margins, and disable headers and footers.</p>
+
     <div class="thermal-receipt">
         <div class="text-center">
             <span class="reprint-badge">CUSTOMER RECEIPT / REPRINT</span>
@@ -316,6 +410,10 @@ $change = max(0, $tendered - (float)$order['total']);
         <?php endif; ?>
 
         <div class="dashed-line"></div>
+
+        <?php if ((float)$order['discount'] > 0 && in_array($order['discount_type'], ['Senior Citizen', 'PWD'], true)): ?>
+            <div style="break-inside:avoid;margin:3mm 0"><div style="padding-top:6mm;border-bottom:1px solid"></div><small>Customer signature</small><div style="padding-top:5mm;border-bottom:1px solid"></div><small>Senior Citizen / PWD ID No.</small></div>
+        <?php endif; ?>
 
         <div class="grand-total">
             <span>TOTAL:</span>

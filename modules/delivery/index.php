@@ -4,6 +4,17 @@ require_once ROOT_PATH . '/config/db.php';
 require_once ROOT_PATH . '/includes/delivery_tracking.php';
 require_role(['admin', 'cashier']);
 
+$proofDir = ROOT_PATH . '/uploads/handover';
+if (isset($_GET['handover_photo'])) {
+    $path = $proofDir . '/' . (int)$_GET['handover_photo'] . '.proof';
+    if (!is_file($path)) { http_response_code(404); exit; }
+    header('Cache-Control: private, no-store');
+    header('X-Content-Type-Options: nosniff');
+    header('Content-Type: ' . mime_content_type($path));
+    readfile($path);
+    exit;
+}
+kk_finish_elapsed_handovers($conn);
 $page = 'delivery';
 $title = 'Delivery Status';
 $heading = 'Delivery Status';
@@ -204,16 +215,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             delivery_flash('Delivery failure recorded for ' . $res['order_no'] . '. You can retry handoff once resolved.', 'success', $activeReturnFilter);
         }
 
-        $res = kk_complete_delivery_order($conn, $orderId, $actorId, $roleKey, (string)($_POST['cash_collected'] ?? '') === '1');
+        $res = kk_complete_delivery_order($conn, $orderId, $actorId, $roleKey, (string)($_POST['cash_collected'] ?? '') === '1', true);
+        $file = $_FILES['handover_photo'] ?? null;
+        if ($file && $file['error'] !== UPLOAD_ERR_NO_FILE) {
+            if ($file['error'] !== UPLOAD_ERR_OK || $file['size'] > 5242880 ||
+                !in_array((@getimagesize($file['tmp_name']))[2] ?? 0, [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP], true)) {
+                throw new RuntimeException('Choose a JPEG, PNG or WebP photo up to 5 MB.');
+            }
+            if (!is_dir($proofDir) && !mkdir($proofDir,0750,true) && !is_dir($proofDir)) throw new RuntimeException('Photo storage unavailable.');
+            $proofPath = $proofDir . '/' . $orderId . '.proof';
+            if (!move_uploaded_file($file['tmp_name'],$proofPath)) throw new RuntimeException('Unable to save photo.');
+        }
         $conn->commit();
 
         require_once ROOT_PATH . '/includes/realtime.php';
         if (function_exists('realtime_publish')) {
-            realtime_publish('kitchen:status_change', ['order_id' => $orderId, 'status' => 'Served']);
+            realtime_publish('kitchen:status_change', ['order_id' => $orderId, 'status' => 'Ready']);
         }
-        delivery_flash($res['order_no'] . ' marked Delivered.', 'success', $activeReturnFilter);
+        delivery_flash($res['order_no'] . ' handover recorded. Awaiting customer confirmation.', 'success', $activeReturnFilter);
     } catch (Throwable $e) {
-        if ($conn->inTransaction()) $conn->rollBack();
+        if ($conn->inTransaction()) {
+            $conn->rollBack();
+            if (isset($proofPath) && is_file($proofPath)) unlink($proofPath);
+        }
         delivery_flash($e->getMessage(), 'danger', $activeReturnFilter);
     }
 }
@@ -388,7 +412,10 @@ include ROOT_PATH . '/includes/header.php';
         $cleanOrderNotes = trim((string)preg_replace('/\s+Philippine time(?=\])/i', '', (string)preg_replace('/^\[Courier booking:[^\]]+\]\s*/i', '', (string)($order['order_notes'] ?? ''))));
         $trackBadgeClass = $trackVerifyStatus === 'Verified' ? 'badge-success' : ($trackVerifyStatus === 'Rejected' ? 'badge-danger' : ($trackVerifyStatus === 'Pending' ? 'badge-warning' : 'badge-muted'));
 
-        if ($isOutForDelivery) {
+        if ($order['dispatch_status'] === 'Delivered') {
+            $stageLabel = 'Awaiting customer receipt';
+            $stageClass = 'is-out';
+        } elseif ($isOutForDelivery) {
             $stageLabel = 'Out for Delivery';
             $stageClass = 'is-out';
         } elseif ($order['dispatch_status'] === 'Failed') {
@@ -626,7 +653,7 @@ include ROOT_PATH . '/includes/header.php';
             <?php endif; ?>
         <?php elseif ($order['order_status'] === 'Ready' && $isOutForDelivery): ?>
         <div class="delivery-complete-bar">
-            <form class="cod-deliver-form" method="post" data-order-no="<?= e($order['order_no']) ?>" data-order-total="<?= e(money($order['total'])) ?>" data-payment-method="<?= e($order['payment_method'] ?: 'Cash on Delivery') ?>" data-is-paid="<?= $order['payment_status'] === 'Paid' ? '1' : '0' ?>" style="margin:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
+            <form class="cod-deliver-form" method="post" enctype="multipart/form-data" data-order-no="<?= e($order['order_no']) ?>" data-order-total="<?= e(money($order['total'])) ?>" data-payment-method="<?= e($order['payment_method'] ?: 'Cash on Delivery') ?>" data-is-paid="<?= $order['payment_status'] === 'Paid' ? '1' : '0' ?>" style="margin:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
                 <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
                 <input type="hidden" name="filter" value="<?= e($deliveryFilter) ?>">
                 <input type="hidden" name="order_id" value="<?= (int)$order['id'] ?>">
@@ -646,6 +673,7 @@ include ROOT_PATH . '/includes/header.php';
                     <span>I confirm cash (<?= e(money($order['total'])) ?>) was collected on delivery.</span>
                 </label>
                 <?php endif; ?>
+                <label>Handover photo (optional)<input type="file" name="handover_photo" accept="image/jpeg,image/png,image/webp"></label>
                 <button class="btn btn-primary cod-deliver-btn<?= $order['payment_status'] !== 'Paid' ? ' is-locked' : '' ?>" type="submit" style="min-height:42px;padding:8px 18px;" aria-disabled="<?= $order['payment_status'] !== 'Paid' ? 'true' : 'false' ?>">
                     <i class="bi bi-check2-circle"></i> Confirm Delivered to Customer
                 </button>
@@ -736,6 +764,7 @@ include ROOT_PATH . '/includes/header.php';
                         </td>
                         <td>
                             <div><?= e($hist['order_status']) ?></div>
+                            <?php if (is_file($proofDir . '/' . (int)$hist['id'] . '.proof')): ?><a href="?handover_photo=<?= (int)$hist['id'] ?>">View handover photo</a><?php endif; ?>
                             <div class="muted" style="font-size:12px;white-space:nowrap;"><?= e($hist['payment_method'] ?: 'N/A') ?> (<?= e($hist['payment_status'] ?: 'Pending') ?>)</div>
                         </td>
                         <td style="white-space:nowrap;"><?php echo money($hist['total']); ?></td>

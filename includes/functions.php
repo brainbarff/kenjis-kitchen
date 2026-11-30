@@ -1,4 +1,79 @@
 <?php
+// Fried Egg is the physical piece count shared by add-on and Silog sales.
+function kk_apply_restock_manifest(PDO $conn, array $lines, int $requestId, int $actor): void
+{
+    $update = $conn->prepare("UPDATE menu_items SET stock=stock+?, availability='Available'
+        WHERE id=? AND is_archived=0 AND category_id IN (SELECT id FROM categories WHERE category_name <> 'Bilao Favorites')");
+    $log = $conn->prepare("INSERT INTO inventory_logs(menu_item_id,user_id,action,quantity,remarks) VALUES(?,?,'Stock In',?,?)");
+    foreach ($lines as $id => $line) {
+        $qty = filter_var($line['qty'], FILTER_VALIDATE_INT);
+        if (!$qty || $qty < 1 || $qty > 10000) {
+            throw new RuntimeException('Invalid manifest quantity.');
+        }
+        $update->execute([$qty, $id]);
+        if ($update->rowCount() !== 1) {
+            throw new RuntimeException('A manifest item is no longer eligible. Reject this request and submit a corrected manifest.');
+        }
+        $log->execute([$id, $actor, $qty, 'Restock manifest #'.$requestId]);
+    }
+}
+
+function kk_meal_uses_egg(array $item): bool
+{
+    $name = $item['item_name'] ?? $item['name'];
+    return $item['category_name'] !== 'Bilao Favorites'
+        && (stripos($item['category_name'].' '.$name, 'silog') !== false || strcasecmp($name, 'Mami Pares w/ Egg') === 0);
+}
+
+function kk_sale_stock(PDO $conn, array &$items): void
+{
+    $eggs = (int)$conn->query("SELECT COALESCE(MIN(stock),0) FROM menu_items WHERE item_name='Fried Egg' AND is_archived=0")->fetchColumn();
+    foreach ($items as &$item) {
+        if ($item['category_name'] === 'Bilao Favorites') {
+            // The ordering controls require a numeric quantity limit.
+            $item['stock'] = $item['availability'] === 'Available' ? 9999 : 0;
+        } elseif (kk_meal_uses_egg($item)) {
+            $item['stock'] = min($eggs, (int)$item['stock']);
+        }
+    }
+}
+
+function kk_bilao_reservations(PDO $conn, string $orderNo): array
+{
+    $stmt = $conn->prepare("SELECT menu_item_id FROM inventory_logs WHERE action='Order Deduction' AND remarks=?");
+    $stmt->execute(['Bilao reservation '.$orderNo]);
+    return array_fill_keys($stmt->fetchAll(PDO::FETCH_COLUMN), true);
+}
+
+function kk_restore_order_eggs(PDO $conn, string $orderNo, ?int $actor): void
+{
+    $stmt = $conn->prepare("SELECT menu_item_id,quantity FROM inventory_logs WHERE action='Order Deduction' AND remarks=?");
+    $stmt->execute(['Silog eggs for '.$orderNo]);
+    foreach ($stmt->fetchAll() as $egg) {
+        $conn->prepare('UPDATE menu_items SET stock=stock+? WHERE id=?')->execute([$egg['quantity'],$egg['menu_item_id']]);
+        $conn->prepare("INSERT INTO inventory_logs(menu_item_id,user_id,action,quantity,remarks) VALUES(?,?,'Stock In',?,?)")
+            ->execute([$egg['menu_item_id'],$actor,$egg['quantity'],'Silog egg return '.$orderNo]);
+    }
+}
+
+function kk_reserve_silog_eggs(PDO $conn, array $products, array $quantities, string $orderNo, int $actor): void
+{
+    $needed = 0;
+    foreach ($quantities as $id => $qty) {
+        $item = $products[$id];
+        if (kk_meal_uses_egg($item)) $needed += $qty;
+    }
+    if (!$needed) return;
+    $eggRow = $conn->prepare("SELECT id FROM menu_items WHERE item_name='Fried Egg' AND is_archived=0 ORDER BY id LIMIT 1 FOR UPDATE");
+    $eggRow->execute();
+    $egg = $eggRow->fetchColumn();
+    $update = $conn->prepare("UPDATE menu_items SET stock=stock-? WHERE id=? AND stock>=?");
+    $update->execute([$needed,$egg,$needed]);
+    if ($update->rowCount() !== 1) throw new InvalidArgumentException('Insufficient eggs for these meals.');
+    $conn->prepare("INSERT INTO inventory_logs(menu_item_id,user_id,action,quantity,remarks) VALUES(?,?,'Order Deduction',?,?)")
+        ->execute([$egg,$actor,$needed,'Silog eggs for '.$orderNo]);
+}
+
 require_once dirname(__DIR__) . '/config/config.php';
 
 /** Settled sales use the latest payment; a retained timestamp alone is not proof of payment. */

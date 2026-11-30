@@ -164,7 +164,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if ((int)$order['inventory_deducted'] !== 1) throw new RuntimeException('Stock deduction is not recorded; review this order before returning stock.');
                     $restock = $conn->prepare("UPDATE menu_items SET availability = CASE WHEN is_archived = 0 AND availability = 'Unavailable' AND (stock + ?) > 0 THEN 'Available' ELSE availability END, stock = stock + ? WHERE id = ?");
                     $stockLog = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Stock In', ?, ?)");
+                    kk_restore_order_eggs($conn,$order['order_no'],(int)$_SESSION['u_id']);
+                    $reservations = kk_bilao_reservations($conn, $order['order_no']);
                     foreach ($deliveryItems as $item) {
+                        if (isset($reservations[$item['menu_item_id']])) continue;
                         $quantity = (int)$item['quantity'];
                         if ($quantity < 1) continue;
                         $menuId = (int)$item['menu_item_id'];
@@ -207,12 +210,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $items = $itemsStmt->fetchAll();
                 $restock = $conn->prepare("UPDATE menu_items SET availability = CASE WHEN is_archived = 0 AND availability = 'Unavailable' AND (stock + ?) > 0 THEN 'Available' ELSE availability END, stock = stock + ? WHERE id = ?");
                 $stockLog = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Stock In', ?, ?)");
+                $reservations = kk_bilao_reservations($conn,$order['order_no']);
+                if ($deductionRecorded) kk_restore_order_eggs($conn,$order['order_no'],(int)$_SESSION['u_id']);
                 $voidShiftId = $refundShiftId ?? ((int)($order['shift_id'] ?: ($payment['shift_id'] ?? 0)) ?: null);
                 $voidLog = $conn->prepare("INSERT INTO void_logs (shift_id, void_type, approval_required, order_id, item_id, menu_item_id, quantity, price, cashier_id, approving_admin_id, reason) VALUES (?, 'order', 1, ?, ?, ?, ?, ?, ?, ?, ?)");
                 foreach ($items as $item) {
                     $quantity = max(0, (int)$item['quantity'] - (int)$item['voided_quantity']);
                     if ($quantity === 0) continue;
-                    if ($deductionRecorded) {
+                    if ($deductionRecorded && !isset($reservations[$item['menu_item_id']])) {
                         $restock->execute([$quantity, $quantity, (int)$item['menu_item_id']]);
                         if ($restock->rowCount() !== 1) throw new RuntimeException('Unable to restore menu stock.');
                         $stockLog->execute([(int)$item['menu_item_id'], (int)$_SESSION['u_id'], $quantity, 'Voided order ' . $order['order_no'] . ' stock return']);

@@ -459,18 +459,40 @@ include ROOT_PATH . '/includes/header.php';
 #userDetailList dd { color:#292929; font-weight:600; overflow-wrap:anywhere; }
 #userDetailModal button:focus-visible { outline:2px solid #b48b12; outline-offset:3px; }
 @media(max-width:540px) { #userDetailModal .user-modal-card { padding:20px; } #userDetailList .account-detail-row { grid-template-columns:1fr; gap:3px; } #userDetailModalTitle { font-size:22px!important; } }
+#staffFormDialog { width:min(590px, 94vw); max-height:90vh; box-sizing:border-box; overflow:auto; margin:auto; padding:clamp(18px,3vw,28px); border:1px solid #e3dccf; border-radius:18px; box-shadow:0 18px 60px rgb(37 30 17 / 22%); color:var(--text); }
+.staff-dialog-head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; border-bottom:1px solid #e8e3d9; margin-bottom:18px; padding-bottom:16px; }
+.staff-dialog-head h2 { display:flex; align-items:center; gap:10px; margin:0 0 5px; font-size:1.35rem; }
+.staff-dialog-head h2 i { color:#936a0d; }
+.staff-dialog-head p { margin:0; color:var(--muted); }
+.staff-dialog-close { display:grid; place-items:center; flex:none; width:36px; height:36px; border:1px solid #ded8cb; border-radius:10px; background:#faf8f2; color:var(--text); cursor:pointer; }
+.staff-dialog-close:hover { background:#f2ecdf; }
+.staff-accounts { width:100%; min-width:720px; table-layout:fixed; }
+.staff-accounts th:nth-child(1) { width:28%; }
+.staff-accounts th:nth-child(2) { width:19%; }
+.staff-accounts th:nth-child(3) { width:16%; }
+.staff-accounts th:nth-child(4) { width:15%; }
+.staff-accounts .staff-identity { min-width:0; }
+.staff-accounts .user-actions-group { flex-wrap:wrap; }
+#staffFormDialog::backdrop { background:rgba(20,20,20,.6); }
 </style>
 
 <?php if ($msg): ?>
     <div class="alert <?= $msgIsError ? 'alert-danger' : 'alert-success' ?>" style="margin-bottom: 18px;"><?= e($msg) ?></div>
 <?php endif; ?>
 
-<div class="grid grid-2">
-    <section class="card">
-        <div class="page-head" style="margin-bottom: 16px;">
-            <h2><?= $edit ? 'Edit Staff User' : 'Create Staff User' ?></h2>
-            <?php if ($edit): ?><a class="btn btn-secondary btn-sm-action" href="<?= e($buildUsersQuery(['edit' => ''])) ?>">Cancel Edit</a><?php endif; ?>
-        </div>
+<div>
+    <dialog id="staffFormDialog" aria-labelledby="staffFormTitle">
+        <header class="staff-dialog-head">
+            <div>
+                <h2 id="staffFormTitle"><i class="bi bi-person-plus-fill" aria-hidden="true"></i><?= $edit ? 'Edit Staff User' : 'Add New Staff User' ?></h2>
+                <p>Set up staff credentials and role permissions.</p>
+            </div>
+            <?php if ($edit): ?>
+                <a class="staff-dialog-close" aria-label="Close edit form" href="<?= e($buildUsersQuery(['edit' => ''])) ?>"><i class="bi bi-x-lg" aria-hidden="true"></i></a>
+            <?php else: ?>
+                <button type="button" class="staff-dialog-close" aria-label="Close staff form" onclick="this.closest('dialog').close()"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+            <?php endif; ?>
+        </header>
         <form class="form" method="post">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="<?= $edit ? 'edit' : 'add' ?>">
@@ -518,7 +540,7 @@ include ROOT_PATH . '/includes/header.php';
             </div>
             <button class="btn btn-primary" type="submit"><i class="bi bi-save"></i><?= $edit ? 'Update Staff User' : 'Save Staff User' ?></button>
         </form>
-    </section>
+    </dialog>
 
     <section class="card">
         <div class="page-head" style="flex-wrap: wrap;">
@@ -527,6 +549,11 @@ include ROOT_PATH . '/includes/header.php';
                 <p class="muted" style="margin:4px 0 0;font-size:13px;">Manage active staff roles or view archived staff records.</p>
             </div>
             <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto;">
+                <?php if ($edit): ?>
+                    <a class="btn btn-primary" href="<?= e($buildUsersQuery(['edit' => '', 'add_staff' => 1])) ?>">Add New Staff</a>
+                <?php else: ?>
+                    <button type="button" class="btn btn-primary" onclick="document.getElementById('staffFormDialog').showModal()">Add New Staff</button>
+                <?php endif; ?>
                 <?php if ($showArchivedStaff): ?>
                     <a class="btn btn-secondary btn-sm-action" href="<?= e($buildUsersQuery(['archived_staff' => '', 'staff_page' => 1])) ?>"><i class="bi bi-people"></i> Active Staff</a>
                 <?php else: ?>
@@ -536,7 +563,7 @@ include ROOT_PATH . '/includes/header.php';
             </div>
         </div>
         <div class="table-wrap">
-            <table>
+            <table class="staff-accounts">
                 <thead><tr><th>Name / Username</th><th>Role</th><th>POS PIN</th><th>Status</th><th>Actions</th></tr></thead>
                 <tbody>
                     <?php if (!$users): ?>
@@ -818,6 +845,9 @@ include ROOT_PATH . '/includes/header.php';
 </div>
 
 <script>
+<?php if ($edit || isset($_GET['add_staff']) || ($msgIsError && ($_POST['action'] ?? '') === 'add')): ?>
+document.getElementById('staffFormDialog').showModal();
+<?php endif; ?>
 function openUserDetailModal(btn) {
     var raw = btn ? btn.getAttribute('data-user-detail') : '';
     if (!raw) return;
@@ -875,6 +905,127 @@ document.addEventListener('keydown', function(e) {
         closeUserModal('userDetailModal');
         closeUserModal('customerDeactivateModal');
     }
+});
+</script>
+<?php
+$auditSearch = is_string($_GET['audit_search'] ?? null) ? trim($_GET['audit_search']) : '';
+$auditAction = "CASE a.action WHEN 'Shift Started' THEN 'Shift Open' WHEN 'Shift Closed / Handover' THEN 'Shift Close' WHEN 'qr_payment_verified' THEN 'GCash Payment Verified' WHEN 'qr_payment_rejected' THEN 'GCash Payment Rejected' WHEN 'qr_payment_cancelled' THEN 'GCash Payment Cancelled' WHEN 'delivery_completed' THEN 'Delivery Completed' ELSE REPLACE(a.action,'_',' ') END";
+$auditFrom = "FROM (
+    SELECT 0 AS source_order,id,user_id,CONVERT(user_role USING utf8mb4) COLLATE utf8mb4_unicode_ci AS user_role,
+           CONVERT(action USING utf8mb4) COLLATE utf8mb4_unicode_ci AS action,created_at,
+           CONVERT(details USING utf8mb4) COLLATE utf8mb4_unicode_ci AS context,
+           CONVERT(target_type USING utf8mb4) COLLATE utf8mb4_unicode_ci AS target_kind,
+           CONVERT(target_id USING utf8mb4) COLLATE utf8mb4_unicode_ci AS reference_id,NULL AS quantity FROM audit_logs
+    WHERE user_id IS NOT NULL AND user_role IS NOT NULL AND LOWER(user_role) NOT LIKE 'customer%'
+    UNION ALL
+    SELECT 1,i.id,i.user_id,CONVERT(r.role_name USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+           CONCAT(CONVERT(CASE WHEN i.action='Stock In' AND (i.remarks LIKE '% for order %' OR i.remarks LIKE 'Silog egg return %') THEN 'Order stock return' ELSE i.action END USING utf8mb4) COLLATE utf8mb4_unicode_ci, ' - ', COALESCE(CONVERT(m.item_name USING utf8mb4) COLLATE utf8mb4_unicode_ci,'Inventory item')),i.created_at,
+           CONVERT(i.remarks USING utf8mb4) COLLATE utf8mb4_unicode_ci,'Menu item',i.menu_item_id,i.quantity
+    FROM inventory_logs i JOIN users actor ON actor.id=i.user_id JOIN roles r ON r.id=actor.role_id
+    LEFT JOIN menu_items m ON m.id=i.menu_item_id
+    WHERE i.action IN ('Stock In','Stock Out','Adjustment') AND LOWER(r.role_name) NOT LIKE 'customer%'
+) a LEFT JOIN users u ON u.id=a.user_id
+    LEFT JOIN orders related ON a.target_kind='order' AND a.reference_id REGEXP '^[0-9]+$' AND related.id=CAST(a.reference_id AS UNSIGNED)";
+$auditParams = [];
+if ($auditSearch !== '') {
+    $auditFrom .= " WHERE LOCATE(?, CONCAT_WS(' ',CONVERT(u.full_name USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+        CONVERT(u.username USING utf8mb4) COLLATE utf8mb4_unicode_ci,a.user_role,$auditAction,a.created_at,a.context,CONVERT(related.order_no USING utf8mb4) COLLATE utf8mb4_unicode_ci)) > 0";
+    $auditParams[] = $auditSearch;
+}
+$countAudit = $conn->prepare("SELECT COUNT(*) $auditFrom");
+$countAudit->execute($auditParams);
+$auditTotal = (int)$countAudit->fetchColumn();
+$auditPages = max(1, (int)ceil($auditTotal / 10));
+$auditPage = max(1, min($auditPages, (int)($_GET['audit_page'] ?? 1)));
+$auditOffset = ($auditPage - 1) * 10;
+$auditStmt = $conn->prepare("SELECT u.full_name,u.username,a.user_role,$auditAction AS action,a.created_at,a.context,a.target_kind,a.reference_id,a.quantity,a.id,a.source_order,related.order_no,related.customer_name
+    $auditFrom ORDER BY a.created_at DESC,a.source_order,a.id DESC LIMIT 10 OFFSET $auditOffset");
+$auditStmt->execute($auditParams);
+$audit = $auditStmt->fetchAll();
+?>
+<style>
+#staff-audit {width:100%;box-sizing:border-box}
+.audit-head,.audit-tools,.audit-tools form {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.audit-head {justify-content:space-between;margin-bottom:16px}
+.audit-head h2 {margin:0}
+.audit-tools {margin-left:auto;justify-content:flex-end}
+.audit-search {display:flex;align-items:center;gap:8px;border:1px solid #dce3ec;border-radius:9px;background:#f8fafc;padding:8px 12px}
+#staff-audit .audit-search {width:min(260px,75vw);box-sizing:border-box}
+#staff-audit .audit-search:focus-within {border-color:#bb8600;box-shadow:0 0 0 3px #f9eabe}
+#staff-audit .audit-search input,#staff-audit .audit-search input:focus-visible {appearance:none;outline:none;box-shadow:none;border:0;background:transparent;font:inherit;font-size:14px;flex:1;min-width:0;width:100%;padding:0}
+
+#staff-audit table {width:100%}
+#staff-audit tr[data-event] {cursor:pointer}
+#staff-audit tr[data-event]:focus-visible {outline:2px solid #bf8800}
+#auditEvent {width:min(510px,92vw);border:0;border-top:4px solid #efb920;border-radius:16px;padding:22px}
+#auditEvent::backdrop {background:#201b1599}
+#auditEvent header {display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid #ece4d8;padding-bottom:12px}
+#auditEvent h2 {font-size:1.14rem;margin:0}
+#auditEvent h3 {background:#fff6df;border-radius:9px;padding:12px;font-size:1rem;color:#654900}
+#auditEvent dl {display:grid;grid-template-columns:minmax(95px,34%) minmax(0,1fr);gap:10px 16px;font-size:.9rem;line-height:1.5}
+#auditEvent dt {color:#695e50}
+#auditEvent dd {font-variant-numeric:tabular-nums}
+
+#auditEvent dd {margin:0;text-align:right;overflow-wrap:anywhere}
+</style>
+<section class="card" id="staff-audit"><div class="audit-head"><div><h2>Staff Audit Trail</h2><small>Showing <?= count($audit) ?> of <?= $auditTotal ?> events</small></div><div class="audit-tools">
+<form method="get" action="#staff-audit"><label class="audit-search"><i class="bi bi-search"></i><input aria-label="Search staff activity" type="search" name="audit_search" value="<?= e($auditSearch) ?>" placeholder="Search staff activity"></label>
+<?php if ($auditSearch !== ''): ?> <a href="<?= e($buildUsersQuery(['audit_search'=>'','audit_page'=>1])) ?>#staff-audit">Clear</a><?php endif; ?></form>
+<?= render_pagination_controls($auditPage,$auditPages,static fn(int $p) => $buildUsersQuery(['audit_page'=>$p,'audit_search'=>$auditSearch]).'#staff-audit') ?>
+</div></div><div style="overflow-x:auto"><table class="table"><thead><tr><th>Date &amp; Time</th><th>Staff Name</th><th>Username</th><th>Role</th><th>Action</th></tr></thead><tbody>
+<?php foreach ($audit as $entry):
+    $event = ['Event record'=>($entry['source_order'] ? 'Inventory #' : 'Audit #').$entry['id'],
+        'Date and time'=>$entry['created_at'],'Staff name'=>$entry['full_name'] ?? 'Former staff',
+        'Username'=>$entry['username'],'Role'=>$entry['user_role'],'Action'=>ucfirst($entry['action']),
+        'Order number'=>$entry['order_no'],'Customer name'=>$entry['customer_name'],
+        'Quantity'=>$entry['quantity'] === null ? null : (string)(float)$entry['quantity']];
+    $context = trim((string)$entry['context']);
+    $action = $entry['action'];
+    if ($action === 'GCash Payment Rejected' && preg_match('/^Payment rejected by .+? \(Reason: (.*)\)$/s', $context, $parts)) {
+        $event['Rejection reason'] = $parts[1];
+    } elseif (str_starts_with($action, 'Order stock return - ') && preg_match('/^(.*?) for order ((?:ORD|ONL)-[\d-]+)$/is', $context, $parts)) {
+        $event['Order number'] = $parts[2];
+        $event['Return reason'] = $parts[1];
+    } elseif (str_starts_with($action, 'Order stock return - ') && preg_match('/^Silog egg return ((?:ORD|ONL)-[\d-]+)$/i', $context, $parts)) {
+        $event['Order number'] = $parts[1];
+        $event['Return reason'] = 'Eggs reserved for this order were returned to stock.';
+    } elseif ($action === 'Shift Open' && preg_match('/^Cashier #\d+ started shift on (.+) with opening cash \x{20B1}([\d,.]+)$/u', $context, $parts)) {
+        $event['Terminal'] = $parts[1];
+        $event['Opening cash'] = money((float)str_replace(',', '', $parts[2]));
+    } elseif ($entry['target_kind'] !== 'staff_request' && !in_array($context, ['Staff sign-in','Staff sign-out'], true)) {
+        $event['Activity note'] = $context;
+    }
+    $hideReference = $entry['source_order'] || in_array($action, ['Login','Logout','Shift Open','Shift Close'], true);
+    if (!$hideReference && !$entry['order_no'] && $entry['reference_id'] !== null && $entry['reference_id'] !== '') {
+        $label = ucfirst(str_replace('_', ' ', $entry['target_kind'] ?: 'Record')).' ID';
+        $event[$label] = $entry['reference_id'];
+    }
+?><tr tabindex="0" aria-haspopup="dialog" data-event="<?= e(json_encode($event, JSON_INVALID_UTF8_SUBSTITUTE)) ?>"><td><?= e($entry['created_at']) ?></td><td><?= e($entry['full_name'] ?? 'Former staff') ?></td><td><?= e($entry['username'] ?? '') ?></td><td><?= e($entry['user_role']) ?></td><td><?= e(ucfirst($entry['action'])) ?></td></tr><?php endforeach; ?>
+<?php if (!$audit): ?><tr><td colspan="5"><?= $auditSearch !== '' ? 'No matching staff activity.' : 'No staff events recorded yet.' ?></td></tr><?php endif; ?></tbody></table></div></section>
+<dialog id="auditEvent" aria-labelledby="auditEventTitle"><header><h2 id="auditEventTitle">Staff activity details</h2><button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()">Close</button></header><h3></h3><dl></dl></dialog>
+<script>
+document.querySelectorAll('#staff-audit [data-event]').forEach(row => {
+    function openEvent() {
+        const dialog = document.getElementById('auditEvent');
+        const list = dialog.querySelector('dl');
+        list.replaceChildren();
+        const activity = JSON.parse(row.dataset.event);
+        dialog.querySelector('h3').textContent = activity.Action;
+        delete activity.Action;
+        for (const [label, value] of Object.entries(activity)) {
+            if (value === null || value === '') continue;
+            const term = document.createElement('dt');
+            const detail = document.createElement('dd');
+            term.textContent = label;
+            detail.textContent = value;
+            list.append(term, detail);
+        }
+        dialog.showModal();
+    }
+    row.addEventListener('click', openEvent);
+    row.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openEvent(); }
+    });
 });
 </script>
 <?php include ROOT_PATH . '/includes/footer.php'; ?>

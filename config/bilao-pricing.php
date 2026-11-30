@@ -181,7 +181,7 @@ function resolve_bilao_variant_states(PDO $conn): array
         foreach ($spec['rates'] as $size => $rate) {
             if (isset($activeByDishSize[$dish][$size])) {
                 $r = $activeByDishSize[$dish][$size];
-                $stock = max(0, (int)($r['stock'] ?? 0));
+                $stock = $r['availability'] === 'Available' ? 9999 : 0;
                 $avail = (string)($r['availability'] ?? 'Available');
                 $eligible = ($avail === 'Available' && $stock > 0);
 

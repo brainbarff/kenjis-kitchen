@@ -1503,7 +1503,7 @@ function openBilaoModal(dishKey) {
         stockText = `Only ${stock} left`;
         stockClass = 'low-stock';
       } else {
-        stockText = `${stock} pcs left`;
+        stockText = 'Open for reservations';
       }
       if (isVariantAvailable && remaining <= 0) {
         stockText += ' (Already in Basket)';
@@ -5293,6 +5293,7 @@ function customerOrderDisplayStatus(order) {
   if (status === 'Served') return 'Delivered';
   if (status !== 'Ready') return status;
   if (Number(order.cancellation_requested) === 1) return 'Cancellation Requested';
+  if (order.delivery_status === 'Delivered') return 'Arrived';
   if (order.delivery_status === 'Out for Delivery') return 'Out for Delivery';
   if (order.delivery_status === 'Assigned') return 'Ready';
   if (order.delivery_status === 'Failed') return 'Delivery Attempt Failed';
@@ -5301,6 +5302,19 @@ function customerOrderDisplayStatus(order) {
 
 function customerOrderDisplayStatusClass(order) {
   return customerOrderDisplayStatus(order).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+}
+
+async function confirmDeliveryReceipt(orderId) {
+  try {
+    const token = await (await fetch('./api/orders.php?action=tracking_token')).json();
+    const response = await fetch('./api/orders.php?action=received', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({order_id:orderId, csrf_token:token.csrf_token})
+    });
+    const result = await response.json();
+    if (result.status !== 'success') throw new Error(result.message || 'Unable to confirm delivery.');
+    await loadOrderHistory(orderId);
+  } catch (err) { window.alert(err.message); }
 }
 
 async function fetchOrderTracking(orderId, isBackgroundPoll = false) {
@@ -5489,6 +5503,8 @@ async function fetchOrderTracking(orderId, isBackgroundPoll = false) {
               </button>
             </div>
           </div>
+          ${order.status === 'Cancelled' && order.cancel_reason ? '<p><strong>Cancellation reason:</strong> ' + escapeHtml(order.cancel_reason) + '</p>' : ''}
+          ${order.status === 'Ready' && ['Out for Delivery','Arrived','Delivered'].includes(order.delivery_status) ? `<div><button class="btn-track-order" onclick="confirmDeliveryReceipt(${Number(order.id)})">Order Received</button> ${order.delivery_status === 'Delivered' ? 'Arrived. Auto-completes in ' + Math.floor(order.receipt_seconds / 60) + ':' + String(order.receipt_seconds % 60).padStart(2,'0') : ''}</div>` : ''}
           ${prepEstimateBanner}
           ${pickupSummary ? `<p class="pickup-order-time"><strong>${isDelivery ? 'Scheduled Delivery:' : 'Pickup:'}</strong> ${escapeHtml(pickupSummary)}</p>` : ''}${progress}
           ${externalTrackingHtml}
@@ -7236,6 +7252,11 @@ function buildCustomerNotifDescriptor(order) {
   const seenKey = `${id}:${fingerprint}`;
 
   // 1. Urgent / Action Needed states
+  if (payVer === 'Rejected' && status === 'Cancelled') {
+    return { id, orderNo: order.order_no, fingerprint, seenKey, isAction: false,
+      actionType: 'orders', tag: 'Cancelled', title: order.order_no + ' - Order cancelled',
+      detail: order.cancel_reason || 'GCash payment rejected.', toastType: 'warning' };
+  }
   if (payVer === 'Rejected') {
     return {
       id, orderNo: order.order_no, fingerprint, seenKey,
@@ -7377,7 +7398,7 @@ function renderCustomerNotifMenu() {
       if (item.actionType === 'courier_fee') {
         openCourierFeeModal(item.id);
       } else {
-        openCustomerOrdersModal(item.id);
+        openOrdersModal(item.id);
       }
     });
 

@@ -103,7 +103,10 @@ function cancel_pending_gcash_order(PDO $conn, int $orderId, string $reason, ?in
         $itemsStmt->execute([$orderId]);
         $restock = $conn->prepare("UPDATE menu_items SET availability = CASE WHEN availability = 'Unavailable' AND is_archived = 0 AND (stock + ?) > 0 THEN 'Available' ELSE availability END, stock = stock + ? WHERE id = ?");
         $stockLog = $conn->prepare("INSERT INTO inventory_logs (inventory_id, menu_item_id, user_id, action, quantity, remarks) VALUES (NULL, ?, ?, 'Stock In', ?, ?)");
+        kk_restore_order_eggs($conn,$order['order_no'],$staffId);
+        $reservations = kk_bilao_reservations($conn, $order['order_no']);
         foreach ($itemsStmt->fetchAll(PDO::FETCH_ASSOC) as $item) {
+            if (isset($reservations[$item['menu_item_id']])) continue;
             $qty = (int)$item['qty'];
             if ($qty < 1) continue;
             $menuId = (int)$item['menu_item_id'];

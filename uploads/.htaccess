@@ -7,7 +7,7 @@ Options -Indexes -ExecCGI
     php_flag engine off
 </IfModule>
 
-<FilesMatch "(?i)\.(php[0-9]?|phtml|phps|phar|pl|py|cgi|asp|aspx|sh|bat|cmd|exe|dll|jsp|htaccess|htpasswd|ini|html?|xhtml|shtml|js|mjs|svg)$">
+<FilesMatch "(?i)\.(proof|php[0-9]?|phtml|phps|phar|pl|py|cgi|asp|aspx|sh|bat|cmd|exe|dll|jsp|htaccess|htpasswd|ini|html?|xhtml|shtml|js|mjs|svg)$">
     SetHandler none
     <IfModule mod_authz_core.c>
         Require all denied

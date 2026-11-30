@@ -6,6 +6,7 @@ try {
     require_once __DIR__ . '/config/db.php';
     require_once __DIR__ . '/includes/auth.php';
     if (function_exists('kk_revoke_current_user_session')) {
+        if (!empty($_SESSION['u_id'])) log_audit($conn, 'Logout', 'user', (string)$_SESSION['u_id'], 'Staff sign-out');
         kk_revoke_current_user_session($conn ?? null);
     }
 } catch (Throwable $e) {

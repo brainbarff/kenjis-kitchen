@@ -180,6 +180,7 @@ const StockQty = require('../assets/js/stock-qty.js');
         contains(c) { return this._set.has(c); }
       },
       setAttribute(k, v) { attrs.set(k, String(v)); },
+      removeAttribute(k) { attrs.delete(k); },
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
       remove() {
@@ -226,6 +227,7 @@ const StockQty = require('../assets/js/stock-qty.js');
   const ctx = {
     window: null,
     document: doc,
+    localStorage: { getItem() { return null; } },
     console,
     setTimeout: () => 1,
     clearTimeout: () => {},

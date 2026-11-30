@@ -7,7 +7,7 @@ header('Content-Type: application/json');
 
 try {
     $orders = $conn->query("
-        SELECT o.id, o.order_no, o.queue_no, o.customer_name, o.order_type, o.order_channel, o.total, o.table_no, o.notes, o.ready_at, o.created_at,
+        SELECT o.id, o.order_no, o.queue_no, o.customer_name, o.cashier_name, o.order_type, o.order_channel, o.total, o.table_no, o.notes, o.ready_at, o.created_at,
                (SELECT p.payment_method FROM payments p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS payment_method,
                (SELECT p.payment_status FROM payments p WHERE p.order_id = o.id ORDER BY p.id DESC LIMIT 1) AS payment_status
         FROM orders o
